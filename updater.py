@@ -14,7 +14,7 @@ def clean_environment():
 def script_for(old, new, pid, ready, log):
     def quote(s):
         return "'" + str(s).replace("'", "''") + "'"
-    prefix = "\n".join(("$old="+quote(old),"$new="+quote(new),"$ready="+quote(ready),"$log="+quote(log),"$parentId="+str(int(pid)))
+    prefix = "\n".join(("$old="+quote(old),"$new="+quote(new),"$ready="+quote(ready),"$log="+quote(log),"$parentId="+str(int(pid))))
     return prefix + r'''
 $ErrorActionPreference = 'Stop'
 $bak = $old + '.bak'
