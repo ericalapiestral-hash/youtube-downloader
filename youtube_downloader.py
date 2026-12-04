@@ -3,7 +3,7 @@ import ipaddress, hashlib, io, json, os, queue, re, shutil, subprocess, sys, thr
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-VERSION = '3.3.0'
+VERSION = '3.3.1'
 REPO = 'ericalapiestral-hash/youtube-downloader'
 HOME = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'YouTubeDownloader'
 ENGINE = HOME / 'yt-dlp.exe'
