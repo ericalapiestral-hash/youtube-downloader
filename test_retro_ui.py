@@ -6,13 +6,30 @@ from pathlib import Path
 from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QCoreApplication, QEvent, QUrl
+import shiboken6
 from retro_ui import Window
 import youtube_downloader as engine
 
 class RetroUITests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.owns_app = QApplication.instance() is None
         cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    @classmethod
+    def tearDownClass(cls):
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        cls.app.processEvents()
+        if cls.owns_app:
+            app=cls.app;cls.app=None
+            shiboken6.delete(app)
+
+    def dispose(self, widget):
+        widget.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
 
     def test_window_and_queue(self):
         with tempfile.TemporaryDirectory() as d:
@@ -55,7 +72,7 @@ class RetroUITests(unittest.TestCase):
                     w.save()
                     self.assertTrue(json.loads(cfg.read_text(encoding='utf-8'))['retro_dark'])
                 finally:
-                    w.close()
+                    w.poll_timer.stop();w.preview_timer.stop();w.close();self.dispose(w)
 
     def test_editor_dialog(self):
         from editor_ui import EditorDialog
@@ -65,4 +82,17 @@ class RetroUITests(unittest.TestCase):
                 self.assertFalse(dialog.export_btn.isEnabled())
                 self.assertIn('MP4',[dialog.format.itemText(i) for i in range(dialog.format.count())])
                 self.assertFalse(dialog.fast.isEnabled())
-            finally:dialog.reject()
+            finally:dialog.reject();self.dispose(dialog)
+
+    def test_studio_workspace(self):
+        from studio_ui import StudioDialog
+        with tempfile.TemporaryDirectory() as d:
+            dialog=StudioDialog(None,d)
+            try:
+                self.assertEqual(dialog.windowTitle(),'Connector Studio')
+                self.assertFalse(dialog.export.isEnabled())
+                self.assertEqual(dialog.sequence.count(),0)
+                self.assertEqual(dialog.res.currentText(),'1080p')
+                self.assertEqual(dialog.fps.currentText(),'30')
+            finally:
+                dialog.player.stop();dialog.player.setSource(QUrl());dialog.reject();self.dispose(dialog)

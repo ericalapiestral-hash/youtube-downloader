@@ -49,6 +49,7 @@ jobs:
         run: |
           Copy-Item dist/Connector.exe dist/Downloader.exe
           Copy-Item dist/Connector.exe dist/YouTubeDownloader.exe
+          if ((Get-Item dist/Connector.exe).Length -gt 250MB) { throw 'Executable exceeds existing updater limit' }
           $hash = (Get-FileHash dist/Connector.exe -Algorithm SHA256).Hash.ToLower()
           Set-Content -Encoding ascii dist/SHA256SUMS.txt @("$hash  Connector.exe", "$hash  Downloader.exe", "$hash  YouTubeDownloader.exe")
           $version = python -c "import youtube_downloader as a; print(a.VERSION)"

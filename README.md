@@ -65,3 +65,6 @@ YouTube는 yt-dlp 단일 작업에서 선택된 영상/음원 다운로드와 FF
 
 ## 4.0.0 Connector Studio
 기존 다운로드와 빠른 자르기/변환을 유지하며 독립적인 Studio 편집 창을 추가했습니다. Qt Multimedia 영상/음원 재생, 파일 보관함, 선택 클립 모니터, 연결된 V1/A1 시퀀스, 타임라인 탐색/확대, 순서 변경, 구간 분할, 음량, 실행 취소/다시 실행, .connector 프로젝트 저장 및 다시 열기, 720p/1080p/4K 24/30/60fps MP4 내보내기를 지원합니다. 최대 24개의 순차 클립이며 실제 다중 레이어, 독립 오디오 트랙, 전환 효과, 자막, GPU 인코딩, 전체 시퀀스 연속 미리보기는 아직 구현되지 않았습니다. 미디어 원본은 보존합니다. 재생은 Qt 지원 코덱에 의존합니다. FFmpeg 내보내기 시 혼합 소스의 해상도/FPS/음원 형식을 정규화합니다. 이전 3.9.0 Windows 짧은 경로 비교 테스트 오류를 수정했습니다.
+
+### 4.0.0 release build correction
+Pin PySide6 6.8.3 to avoid unbounded Qt dependency changes. Explicitly release test widgets, timers and Qt application; verify Studio workspace creation before packaging. The prior CI printed 40 passing tests but exited with code 1. No tests are skipped or ignored.
