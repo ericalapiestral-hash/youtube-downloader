@@ -100,7 +100,7 @@ class Window(QMainWindow):
         for name,k,q in [('최고 화질','MP4','최고 화질'),('빠른 저장','MP4','720p'),('음원만','MP3','1080p')]:
             preset.addWidget(self.button(name,lambda checked=False,k=k,q=q:self.preset(k,q)))
         g.addLayout(preset,4,1,1,3)
-        command=QHBoxLayout(); command.addWidget(self.button('영상 정보',self.preview)); command.addWidget(self.button('＋ 대기열 추가',self.add)); command.addWidget(self.button('폴더 열기',self.open_folder)); g.addLayout(command,5,0,1,4)
+        command=QHBoxLayout(); command.addWidget(self.button('영상 정보',lambda:self.preview())); command.addWidget(self.button('＋ 대기열 추가',self.add)); command.addWidget(self.button('폴더 열기',self.open_folder)); g.addLayout(command,5,0,1,4)
         top.addWidget(form,6)
         preview=QGroupBox('02  /  영상 정보'); p=QVBoxLayout(preview); p.setSpacing(5)
         self.thumb=QLabel('NO SIGNAL',objectName='thumbnail',alignment=Qt.AlignmentFlag.AlignCenter); self.thumb.setFixedHeight(108); p.addWidget(self.thumb)
@@ -276,7 +276,7 @@ class Window(QMainWindow):
     def replace(self,paths):
         old,new=paths
         def quote(s):return "'"+s.replace("'","''")+"'"
-        script=f"$ErrorActionPreference='Stop'; $old={quote(old)}; $new={quote(new)}; $bak=$old+'.bak'; Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; try {{ Move-Item -LiteralPath $old -Destination $bak -Force; Move-Item -LiteralPath $new -Destination $old -Force; Start-Process -FilePath $old }} catch {{ if (!(Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $bak)) {{ Move-Item -LiteralPath $bak -Destination $old -Force }}; throw }}"
+        script=f"$ErrorActionPreference='Stop'; $old={quote(old)}; $new={quote(new)}; $bak=$old+'.bak'; Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; try {{ Move-Item -LiteralPath $old -Destination $bak -Force; Move-Item -LiteralPath $new -Destination $old -Force; $env:PYINSTALLER_RESET_ENVIRONMENT='1'; Start-Process -FilePath $old }} catch {{ if (!(Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $bak)) {{ Move-Item -LiteralPath $bak -Destination $old -Force }}; throw }}"
         enc=base64.b64encode(script.encode('utf-16le')).decode()
         self.save();subprocess.Popen(['powershell.exe','-NoProfile','-EncodedCommand',enc],creationflags=engine.FLAGS|getattr(subprocess,'DETACHED_PROCESS',0));self.allow_close=True;self.close()
     def poll(self):
