@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QFileDialog, QMessageBox, QStyle, QSizePolicy
 )
 import youtube_downloader as engine
+import updater
 
 def stylesheet(dark):
     c = dict(bg='#292f36', panel='#343c45', field='#242a31', text='#e7eaf0', muted='#aeb9c7', light='#576574', shadow='#151c24', mid='#46515e', accent='#409b9c', sel='#234d63') if dark else dict(bg='#dedfdc', panel='#e8e9e6', field='#fafbf9', text='#172636', muted='#52616d', light='#ffffff', shadow='#8d9699', mid='#c9cece', accent='#087f83', sel='#d4e6e9')
@@ -126,7 +127,7 @@ class Window(QMainWindow):
         self.apply_theme(); self.format_changed(); self.refresh_tools()
         self.poll_timer=QTimer(self); self.poll_timer.timeout.connect(self.poll); self.poll_timer.start(80)
         self.preview_timer=QTimer(self); self.preview_timer.setSingleShot(True); self.preview_timer.timeout.connect(self.auto_preview); self.url.textChanged.connect(lambda:self.preview_timer.start(750))
-        if self.auto.isChecked(): QTimer.singleShot(600,self.auto_check)
+        if self.auto.isChecked() and '--smoke-test' not in sys.argv: QTimer.singleShot(600,self.auto_check)
 
     def button(self,label,fn,lock=True):
         b=QPushButton(label); b.clicked.connect(fn)
@@ -275,10 +276,10 @@ class Window(QMainWindow):
         self.launch('업데이트 다운로드 중',work)
     def replace(self,paths):
         old,new=paths
-        def quote(s):return "'"+s.replace("'","''")+"'"
-        script=f"$ErrorActionPreference='Stop'; $old={quote(old)}; $new={quote(new)}; $bak=$old+'.bak'; Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; try {{ Move-Item -LiteralPath $old -Destination $bak -Force; Move-Item -LiteralPath $new -Destination $old -Force; $env:PYINSTALLER_RESET_ENVIRONMENT='1'; Start-Process -FilePath $old }} catch {{ if (!(Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $bak)) {{ Move-Item -LiteralPath $bak -Destination $old -Force }}; throw }}"
-        enc=base64.b64encode(script.encode('utf-16le')).decode()
-        self.save();subprocess.Popen(['powershell.exe','-NoProfile','-EncodedCommand',enc],creationflags=engine.FLAGS|getattr(subprocess,'DETACHED_PROCESS',0));self.allow_close=True;self.close()
+        self.save()
+        updater.begin_update(old,new,engine.HOME)
+        self.allow_close=True
+        self.close()
     def poll(self):
         updates=[]
         for _ in range(150):
@@ -302,7 +303,8 @@ class Window(QMainWindow):
             elif k=='update':updates.append(v)
             elif k=='replace':
                 try:self.replace(v);return
-                except Exception as e:self.log.appendPlainText(str(e));self.set_busy(False)
+                except Exception as e:
+                    self.log.appendPlainText(str(e));self.set_busy(False);self.status.setText('●  업데이트 실패');QMessageBox.warning(self,'업데이트 실패',str(e))
         for r in updates:
             if self.busy:self.events.put(('update',r))
             else:self.apply_update(r)
@@ -318,4 +320,12 @@ class Window(QMainWindow):
 
 def run():
     app=QApplication(sys.argv);app.setStyle('Fusion');app.setFont(QFont('Segoe UI',10))
-    win=Window();win.show();sys.exit(app.exec())
+    win=Window();win.show()
+    if '--smoke-test' in sys.argv:
+        win.allow_close=True
+        QTimer.singleShot(1000,app.quit)
+    def ready():
+        try:updater.report_ready()
+        except OSError as e:win.log.appendPlainText('Update startup signal: '+str(e))
+    QTimer.singleShot(150,ready)
+    sys.exit(app.exec())
