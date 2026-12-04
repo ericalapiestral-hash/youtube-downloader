@@ -3,7 +3,7 @@ import ipaddress, hashlib, io, json, os, queue, re, shutil, subprocess, sys, thr
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-VERSION = '3.2.1'
+VERSION = '3.3.0'
 REPO = 'ericalapiestral-hash/youtube-downloader'
 HOME = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'YouTubeDownloader'
 ENGINE = HOME / 'yt-dlp.exe'
@@ -147,7 +147,7 @@ def registry_paths():
 
 def package_dirs(name):
     """Search only known install roots and relevant WinGet packages."""
-    package='DenoLand.Deno' if name=='deno' else 'Gyan.FFmpeg'
+    package={'deno':'DenoLand.Deno','aria2c':'aria2.aria2'}.get(name,'Gyan.FFmpeg')
     roots=[]
     for key in ('LOCALAPPDATA','ProgramFiles','ProgramFiles(x86)'):
         value=os.environ.get(key)
@@ -166,7 +166,7 @@ def package_dirs(name):
     if name=='deno':
         yield Path.home()/'.deno'/'bin'
         if os.environ.get('DENO_INSTALL'):yield Path(os.environ['DENO_INSTALL'])/'bin'
-    else:
+    elif name!='aria2c':
         for key in ('ProgramFiles','ProgramFiles(x86)','LOCALAPPDATA'):
             if os.environ.get(key):yield Path(os.environ[key])/'ffmpeg'/'bin'
         if os.environ.get('SystemDrive'):yield Path(os.environ['SystemDrive']+'\\')/'ffmpeg'/'bin'
@@ -203,15 +203,17 @@ def winget_no_upgrade(returncode):
 def fragment_count(value):
     try:n=int(value)
     except (ValueError,TypeError):return 8
-    return n if n in (1,4,8,16) else 8
+    return n if n in (1,2,4,8,16,32) else 8
 
-def base_command(retries=10,url=None,metadata=False,fragments=8):
+def base_command(retries=10,url=None,metadata=False,fragments=8,aria=None):
     deno=tool_path('deno')
     ffdir=ffmpeg_dir()
     if not ffdir and not metadata:
         raise RuntimeError('FFmpeg 및 FFprobe 실행 파일을 찾을 수 없습니다. 도구 관리에서 설치 상태를 확인하세요.')
     args=[str(ENGINE),'--ignore-config','--no-playlist','--no-colors','--concat-playlist','multi_video','--retries',str(retries),'--fragment-retries',str(retries),'--abort-on-unavailable-fragments']
-    if not metadata:args+=['--downloader','native','--concurrent-fragments',str(fragment_count(fragments))]
+    if not metadata:
+        from turbo import downloader_args
+        args+=downloader_args(fragment_count(fragments),aria)
     if ffdir:args+=['--ffmpeg-location',ffdir]
     if deno:args+=['--js-runtimes','deno:'+deno]
     return args

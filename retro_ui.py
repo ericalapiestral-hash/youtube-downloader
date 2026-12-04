@@ -21,6 +21,9 @@ from PySide6.QtWidgets import (
 )
 import youtube_downloader as engine
 import updater
+import turbo
+from urllib.parse import urlparse
+from concurrent.futures import ThreadPoolExecutor
 import update_service
 
 from retro_theme import stylesheet, platform_icon
@@ -38,7 +41,7 @@ def app_icon():
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.events=queue.Queue(); self.busy=False; self.cancel=threading.Event(); self.proc=None; self.jobs=[]; self.preview_key=None; self.allow_close=False; self.metadata=None; self.job_progress={}; self.completed_files={}; self.shortcuts=[]; self.tools_dialog=None; self.checking_update=False; self.pending_update=None; self.update_prompt=False; self.engine_checked=False
+        self.events=queue.Queue(); self.busy=False; self.cancel=threading.Event(); self.proc=None; self.jobs=[]; self.preview_key=None; self.allow_close=False; self.metadata=None; self.job_progress={}; self.completed_files={}; self.shortcuts=[]; self.tools_dialog=None; self.checking_update=False; self.pending_update=None; self.update_prompt=False; self.engine_checked=False; self.active_procs=set(); self.proc_lock=threading.Lock(); self.speed_history={}; self.aria_attempted=False
         try: self.cfg=json.loads(engine.CONFIG.read_text(encoding='utf-8'))
         except (OSError,ValueError): self.cfg={}
         if not isinstance(self.cfg,dict): self.cfg={}
@@ -97,7 +100,7 @@ class Window(QMainWindow):
         row2.addWidget(self.button('실패 항목 재시도',self.retry_failed)); row2.addWidget(self.button('완료 파일 실행',self.open_completed,False)); row2.addStretch(); ql.addLayout(row2)
         self.table.cellDoubleClicked.connect(lambda *_:self.open_completed()); outer.addWidget(qbox,2)
         work=QGroupBox('04  /  작업 상태'); w=QVBoxLayout(work); w.setContentsMargins(16,22,16,16); w.setSpacing(8)
-        progress=QHBoxLayout(); self.phase=QLabel('다운로드 준비 완료'); progress.addWidget(self.phase,1); self.transfer=QLabel('속도 —  |  남은 시간 —',objectName='muted'); progress.addWidget(self.transfer); w.addLayout(progress)
+        progress=QHBoxLayout(); self.phase=QLabel('다운로드 준비 완료'); progress.addWidget(self.phase,1); self.transfer=QLabel('속도 —  |  남은 시간 —',objectName='muted'); self.transfer.setWordWrap(True); progress.addWidget(self.transfer,1); w.addLayout(progress)
         self.bar=QProgressBar(); self.bar.setRange(0,100); self.bar.setValue(0); self.bar.setMinimumHeight(22); self.bar.setFormat('%p%'); w.addWidget(self.bar)
         self.log=QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumBlockCount(1200); self.log.setFont(QFont('Consolas',10)); self.log.setMinimumHeight(76); self.log.setMaximumHeight(120); self.log.setPlaceholderText('시스템 로그가 여기에 표시됩니다.'); w.addWidget(self.log)
         outer.addWidget(work,1)
@@ -263,78 +266,215 @@ class Window(QMainWindow):
         todo=[(i,j) for i,(j,_,s) in enumerate(self.jobs) if s!='완료']
         if not todo:QMessageBox.information(self,'대기열','새 영상을 추가하세요.');return
         self.download(todo)
+    def ensure_aria(self):
+        path=engine.tool_path('aria2c')
+        if path or self.aria_attempted or not self.cfg.get('aria_auto',True):return path
+        self.aria_attempted=True
+        self.emit('log','Aria2c 자동 설치 확인 (WinGet)')
+        try:
+            r=subprocess.run(['winget','install','-e','--id','aria2.aria2','--accept-package-agreements','--accept-source-agreements','--disable-interactivity'],capture_output=True,text=True,errors='replace',creationflags=engine.FLAGS,timeout=120)
+            self.emit('log',r.stdout+r.stderr)
+        except (OSError,subprocess.TimeoutExpired) as e:self.emit('log',str(e))
+        path=engine.tool_path('aria2c')
+        if not path:self.emit('log','Aria2c 없음 — 네이티브 엔진 사용')
+        return path
+
+    def run_transfer(self,cmd,i,meter,stream='main',parallel=False,output=None):
+        result={'path':None,'transient':False,'throttle':False,'progress':0}
+        with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS) as p:
+            with self.proc_lock:self.active_procs.add(p)
+            try:
+                if self.cancel.is_set():self.kill(p)
+                for raw in p.stdout:
+                    line=raw.rstrip()
+                    if turbo.throttle(line):result['throttle']=True
+                    if turbo.transient(line):result['transient']=True
+                    if line.startswith('__DOWNLOADER_FILE__'):
+                        try:result['path']=json.loads(line[len('__DOWNLOADER_FILE__'):].strip())
+                        except (ValueError,TypeError):pass
+                    if line.startswith(('[Merger]','[ExtractAudio]','[VideoRemuxer]','[Concat]','[Fixup')):
+                        self.emit('row',(i,'후처리 중'))
+                    m=re.search(r'\[download\]\s+(\d+(?:\.\d+)?)%',line)
+                    if not m:m=re.search(r'\((\d+(?:\.\d+)?)%\)',line) if 'DL:' in line else None
+                    if m:
+                        result['progress']=min(99.9,float(m.group(1)))
+                        if not parallel:
+                            self.emit('progress',result['progress']);self.emit('job_progress',(i,result['progress']))
+                    speed=meter.sample(stream,line)
+                    if speed is not None:self.emit('transfer',meter.label(speed))
+                    # Throttle UI log events from repetitive progress output.
+                    if not m or result['progress']>=99 or int(result['progress'])%10==0:self.emit('log',line)
+                result['rc']=p.wait()
+            finally:
+                meter.finish(stream)
+                with self.proc_lock:self.active_procs.discard(p)
+        return result
+
+    def media_command(self,u,q,k,d,retries,n,aria,fmt=None,output=None):
+        args=engine.base_command(retries,url=u,fragments=n,aria=aria)
+        args+=['-f',fmt] if fmt else engine.format_args(q,k)
+        return args+['--newline','--progress','--progress-delta','0.5','--no-simulate','--print','after_move:__DOWNLOADER_FILE__%(filepath)j','--windows-filenames','-P',str(d),'-o',output or '%(title).160B [%(extractor_key)s-%(id)s].%(ext)s','--',engine.normalize_url(u)]
+
+    def inspect_selection(self,u,q,k):
+        cmd=engine.base_command(url=u,metadata=True)+engine.format_args(q,k)+['--skip-download','--dump-single-json','--',engine.normalize_url(u)]
+        r=subprocess.run(cmd,capture_output=True,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS,timeout=60)
+        if r.returncode:return None
+        try:return json.loads(r.stdout)
+        except ValueError:return None
+
+    def parallel_media(self,i,u,q,d,retries,n,aria,meter,info,ids):
+        parts=turbo.part_dir(d,u,q);parts.mkdir(parents=True,exist_ok=True)
+        target=turbo.media_path(d,info)
+        if target.exists():return None
+        each=max(1,n//2)
+        self.emit('log',f'영상/음원 동시 다운로드: 각 {each}개 연결')
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures=[pool.submit(self.run_transfer,self.media_command(u,q,'MP4',parts,retries,each,aria,fmt,kind+'.%(ext)s'),i,meter,kind,True) for fmt,kind in zip(ids,('video','audio'))]
+            results=[f.result() for f in futures]
+        if self.cancel.is_set():return {'rc':1,'transient':False,'throttle':False}
+        if any(r['rc'] or not r['path'] for r in results):
+            return {'rc':1,'transient':any(r['transient'] for r in results),'throttle':any(r['throttle'] for r in results)}
+        paths=[engine.safe_completed_path(r['path'],parts) for r in results]
+        if not all(paths):return {'rc':1,'transient':False,'throttle':False}
+        self.emit('row',(i,'영상/음원 병합 중'))
+        out=parts/'merged.mp4'
+        ff=Path(engine.ffmpeg_dir())/'ffmpeg.exe'
+        cmd=[str(ff),'-nostdin','-y','-i',str(paths[0]),'-i',str(paths[1]),'-map','0:v:0','-map','1:a:0','-c','copy',str(out)]
+        with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS) as p:
+            with self.proc_lock:self.active_procs.add(p)
+            try:
+                if self.cancel.is_set():self.kill(p)
+                for line in p.stdout:
+                    if 'Error' in line:self.emit('log',line.rstrip())
+                rc=p.wait()
+            finally:
+                with self.proc_lock:self.active_procs.discard(p)
+        if rc or self.cancel.is_set() or not out.is_file():return {'rc':1,'transient':False,'throttle':False}
+        # Never overwrite a user file; Windows rename fails if destination exists.
+        out.rename(target)
+        for path in paths:path.unlink(missing_ok=True)
+        try:parts.rmdir()
+        except OSError:pass
+        return {'rc':0,'path':str(target),'transient':False,'throttle':False}
+
     def download(self,todo):
-        retries=int(self.cfg.get('retries',10))
-        fragments=engine.fragment_count(self.cfg.get('fragments',8))
+        retries=min(10,max(0,int(self.cfg.get('retries',10))))
+        mode=self.cfg.get('turbo_mode','adaptive')
+        cap=engine.fragment_count(self.cfg.get('fragments',32))
+        line_mbps=max(10,min(1000,int(self.cfg.get('line_mbps',500))))
+        parallel=bool(self.cfg.get('parallel_media',True))
         def work():
-            self.ensure_engine(); failures=0
-            self.emit('log',f'병렬 영상 조각 다운로드: {fragments}개 (HLS/DASH)')
+            self.ensure_engine();failures=0
+            aria=self.ensure_aria() if not self.cancel.is_set() else None
             for i,(u,q,k,d) in todo:
                 if self.cancel.is_set():break
                 self.emit('row',(i,'다운로드 중'));self.emit('job_progress',(i,0));self.emit('progress',0);self.emit('log',u)
+                meter=turbo.Meter()
+                host=urlparse(u).hostname or 'unknown'
+                n=turbo.initial_connections(mode,self.speed_history,host,cap,line_mbps)
+                self.emit('log',f'가속 모드: {n}개 · HTTP { "Aria2c" if aria else "native" } · HLS/DASH native')
                 try:
                     Path(d).mkdir(parents=True,exist_ok=True)
-                    cmd=engine.base_command(retries,url=u,fragments=fragments)+engine.format_args(q,k)+['--newline','--progress','--no-simulate','--print','after_move:__DOWNLOADER_FILE__%(filepath)j','--windows-filenames','-P',d,'-o','%(title).160B [%(extractor_key)s-%(id)s].%(ext)s','--',engine.normalize_url(u)]
-                    with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS) as p:
-                        self.proc=p
-                        if self.cancel.is_set():self.kill(p)
-                        for line in p.stdout:
-                            self.emit('log',line.rstrip())
-                            if line.startswith('__DOWNLOADER_FILE__'):
-                                try:self.emit('file',(i,json.loads(line[len('__DOWNLOADER_FILE__'):].strip())))
-                                except (ValueError,TypeError):pass
-                            if line.startswith(('[Merger]','[ExtractAudio]','[VideoRemuxer]','[Concat]','[Fixup')):
-                                self.emit('row',(i,'후처리 중'))
-                            m=re.search(r'\[download\]\s+(\d+(?:\.\d+)?)%',line)
-                            if m:
-                                value=min(99.9,float(m.group(1)));self.emit('progress',value);self.emit('job_progress',(i,value))
-                            speed=re.search(r'\bat\s+(\S+/s)',line); eta=re.search(r'\bETA\s+(\S+)',line)
-                            if speed or eta:self.emit('transfer',f"속도 {speed.group(1) if speed else '—'}  |  남은 시간 {eta.group(1) if eta else '—'}")
-                        rc=p.wait()
-                    self.proc=None
+                    result=None
+                    if parallel and k=='MP4' and n>=4:
+                        try:info=self.inspect_selection(u,q,k)
+                        except (OSError,subprocess.TimeoutExpired):info=None
+                        ids=turbo.separate_formats(info or {})
+                        if ids and not self.cancel.is_set():
+                            result=self.parallel_media(i,u,q,d,retries,n,aria,meter,info,ids)
+                    if self.cancel.is_set():self.emit('row',(i,'취소'));break
+                    if result is None:
+                        result=self.run_transfer(self.media_command(u,q,k,d,retries,n,aria),i,meter)
+                    if result['rc'] and not result['throttle'] and not self.cancel.is_set():
+                        # Resume at lower concurrency after transient errors; native fallback for external/parallel failures.
+                        n=turbo.lower(n)
+                        self.emit('log',f'실패 — 연결 수 {n}개 및 네이티브 엔진으로 1회 재시도')
+                        if not self.cancel.wait(5 if result['transient'] else 1):
+                            result=self.run_transfer(self.media_command(u,q,k,d,retries,n,None),i,meter)
+                    avg,peak=meter.summary()
+                    previous=self.speed_history.get(host,{})
+                    self.speed_history[host]={'n':turbo.next_connections(n,avg,previous,bool(result['rc'] or result['throttle']),cap,line_mbps),'avg':avg}
+                    self.emit('log',f'속도 표본 평균 {avg/1e6:.2f} MB/s · 최고 {peak/1e6:.2f} MB/s')
                     if self.cancel.is_set():self.emit('row',(i,'취소'))
-                    elif rc:failures+=1;self.emit('row',(i,'실패'))
-                    else:self.emit('progress',100);self.emit('job_progress',(i,100));self.emit('row',(i,'완료'))
+                    elif result['rc']:
+                        failures+=1;self.emit('row',(i,'실패'))
+                        if result['throttle']:
+                            self.emit('log','서버 요청 제한 감지 — 추가 자동 요청 중단')
+                            break
+                    else:
+                        if result.get('path'):self.emit('file',(i,result['path']))
+                        self.emit('progress',100);self.emit('job_progress',(i,100));self.emit('row',(i,'완료'))
                 except Exception as e:
-                    self.proc=None;failures+=1;self.emit('row',(i,'실패'));self.emit('log',str(e))
+                    failures+=1;self.emit('row',(i,'실패'));self.emit('log',str(e))
             if failures:raise RuntimeError(f'{failures}개 다운로드 실패')
         self.launch('다운로드 중',work,True)
+
     def kill(self,p):
         if p.poll() is None:
             subprocess.run(['taskkill','/PID',str(p.pid),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=engine.FLAGS)
+
     def stop(self):
         self.cancel.set()
-        if self.proc:threading.Thread(target=self.kill,args=(self.proc,),daemon=True).start()
+        with self.proc_lock:procs=list(self.active_procs)
+        if self.proc:procs.append(self.proc)
+        for p in procs:threading.Thread(target=self.kill,args=(p,),daemon=True).start()
+
+    def benchmark(self):
+        if self.busy:return
+        if QMessageBox.question(self,'다운로드 벤치마크','Cloudflare 공개 테스트 서버에서 최대 32 MB를 받아 회선 전송 속도를 측정할까요? 실제 영상 다운로드 속도와는 다를 수 있습니다.')!=QMessageBox.StandardButton.Yes:return
+        def work():
+            import time
+            start=time.monotonic();total=0;peak=0;last=start;last_bytes=0
+            with engine.request('https://speed.cloudflare.com/__down?bytes=32000000') as r:
+                while total<32000000 and not self.cancel.is_set():
+                    data=r.read(min(256*1024,32000000-total))
+                    if not data:break
+                    total+=len(data);now=time.monotonic()
+                    if now-last>=.25:
+                        peak=max(peak,(total-last_bytes)/(now-last));last=now;last_bytes=total
+                        self.emit('progress',total/32000000*100)
+            avg=total/max(.001,time.monotonic()-start)
+            peak=max(peak,avg)
+            self.emit('log',f'벤치마크: {total/1e6:.1f} MB · 평균 {avg/1e6:.2f} MB/s ({avg*8/1e6:.1f} Mbps) · 최고 표본 {peak/1e6:.2f} MB/s')
+        self.launch('회선 벤치마크',work,True)
+
     def settings(self):
         if self.tools_dialog and self.tools_dialog.isVisible():self.tools_dialog.raise_();self.tools_dialog.activateWindow();return
-        dlg=QDialog(self);self.tools_dialog=dlg;dlg.setWindowTitle('Downloader — 도구 및 설정 관리');dlg.resize(620,440);dlg.setMinimumSize(460,340)
+        dlg=QDialog(self);self.tools_dialog=dlg;dlg.setWindowTitle('Downloader — 도구 및 설정 관리');dlg.resize(680,580);dlg.setMinimumSize(460,340)
         layout=QVBoxLayout(dlg);layout.setContentsMargins(16,16,16,16);layout.setSpacing(8)
         tabs=QTabWidget();layout.addWidget(tabs,1)
         page=QWidget(); g=QGridLayout(page);g.setContentsMargins(16,16,16,16);g.setSpacing(8);g.setColumnStretch(0,1)
         labels={}
-        for i,(key,desc) in enumerate([('yt-dlp','영상 추출 엔진'),('FFmpeg','영상 병합 및 변환'),('Deno','JavaScript 실행 환경'),('Downloader','프로그램 본체')]):
+        for i,(key,desc) in enumerate([('yt-dlp','영상 추출 엔진'),('FFmpeg','영상 병합 및 변환'),('Deno','JavaScript 실행 환경'),('Aria2c','HTTP 분할 가속 엔진'),('Downloader','프로그램 본체')]):
             g.addWidget(QLabel(key+'  /  '+desc),i,0);labels[key]=QLabel();g.addWidget(labels[key],i,1)
         def refresh():
             labels['yt-dlp'].setText('설치됨' if engine.ENGINE.exists() else '설치 필요')
             labels['FFmpeg'].setText('READY' if engine.ffmpeg_dir() else '설치 필요');labels['FFmpeg'].setToolTip(engine.ffmpeg_dir() or 'FFmpeg / FFprobe 경로 미확인')
             labels['Deno'].setText('READY' if engine.tool_path('deno') else '선택 설치');labels['Deno'].setToolTip(engine.tool_path('deno') or 'YouTube 지원용')
-            labels['Downloader'].setText('v'+engine.VERSION)
+            labels['Aria2c'].setText('READY' if engine.tool_path('aria2c') else '선택 설치');labels['Downloader'].setText('v'+engine.VERSION)
         refresh(); timer=QTimer(dlg);timer.timeout.connect(refresh);timer.start(1000);dlg.finished.connect(timer.stop)
         def act(fn):
             if self.busy and fn!=self.check_update:QMessageBox.information(dlg,'작업 중','현재 작업 종료 후 다시 시도하세요.');return
             dlg.accept();fn()
         for i,(label,fn) in enumerate([('엔진 설치 / 업데이트',self.update_engine),('필수 도구 설치',self.install_tools),('업데이트 확인',lambda:self.check_update(False))]):
-            b=QPushButton(label);b.setMinimumHeight(32);b.clicked.connect(lambda checked=False,fn=fn:act(fn));g.addWidget(b,4+i,0,1,2)
-        g.setRowStretch(7,1);tabs.addTab(page,'구성 요소')
+            b=QPushButton(label);b.setMinimumHeight(32);b.clicked.connect(lambda checked=False,fn=fn:act(fn));g.addWidget(b,5+i,0,1,2)
+        g.setRowStretch(8,1);tabs.addTab(page,'구성 요소')
         page=QWidget();f=QFormLayout(page);f.setContentsMargins(16,16,16,16);f.setSpacing(12)
         folder=QLineEdit(self.folder.text());f.addRow('기본 저장 폴더',folder)
         quality=QComboBox();quality.addItems(['최고 화질','2160p','1440p','1080p','720p','480p','360p']);quality.setCurrentText(self.quality.currentText());f.addRow('기본 화질',quality)
         retry=QSpinBox();retry.setRange(0,30);retry.setValue(int(self.cfg.get('retries',10)));f.addRow('다운로드 재시도',retry)
         fragments=QComboBox()
-        for label,count in [('안정 모드 · 1개',1),('균형 모드 · 4개',4),('고속 모드 · 8개',8),('최대 성능 · 16개',16)]:fragments.addItem(label,count)
-        fragments.setCurrentIndex(fragments.findData(engine.fragment_count(self.cfg.get('fragments',8))))
+        for label,count in [('안정 모드 · 1개',1),('균형 모드 · 4개',4),('고속 모드 · 8개',8),('고속 · 16개',16),('최대 · 32개',32)]:fragments.addItem(label,count)
+        fragments.setCurrentIndex(fragments.findData(engine.fragment_count(self.cfg.get('fragments',32))))
         f.addRow('다운로드 속도 모드',fragments)
-        hint=QLabel('HLS/DASH 조각 영상에 적용됩니다. 서버 오류가 많으면 낮은 모드를 선택하세요.');hint.setWordWrap(True);f.addRow(hint)
+        mode=QComboBox()
+        mode.addItem('Adaptive Turbo (자동)','adaptive')
+        for n in (1,4,8,16,32):mode.addItem(f'고정 {n}개',str(n))
+        mode.setCurrentIndex(max(0,mode.findData(self.cfg.get('turbo_mode','adaptive'))));f.addRow('가속 제어',mode)
+        line=QSpinBox();line.setRange(10,1000);line.setSuffix(' Mbps');line.setValue(int(self.cfg.get('line_mbps',500)));f.addRow('회선 속도',line)
+        aria=QCheckBox('Aria2c 자동 설치 (WinGet)');aria.setChecked(bool(self.cfg.get('aria_auto',True)));f.addRow(aria)
+        parallel=QCheckBox('지원 영상·음원 동시 다운로드');parallel.setChecked(bool(self.cfg.get('parallel_media',True)));f.addRow(parallel)
+        benchmark=QPushButton('회선 다운로드 벤치마크');benchmark.clicked.connect(lambda:act(self.benchmark));f.addRow(benchmark)
         tabs.addTab(page,'다운로드')
         page=QWidget();f=QFormLayout(page);f.setContentsMargins(16,16,16,16);theme=QComboBox();theme.addItems(['Dark','Light']);theme.setCurrentIndex(0 if self.dark.isChecked() else 1);f.addRow('Retro Modern 테마',theme);tabs.addTab(page,'외관')
         page=QWidget();f=QVBoxLayout(page);f.setContentsMargins(16,16,16,16);auto=QCheckBox('시작할 때 자동 업데이트 확인');auto.setChecked(self.auto.isChecked());f.addWidget(auto)
@@ -349,16 +489,16 @@ class Window(QMainWindow):
         buttons=QHBoxLayout();buttons.addStretch();save=QPushButton('적용 및 닫기');save.setObjectName('primary');save.setMinimumHeight(32);close=QPushButton('닫기');close.setMinimumHeight(32);buttons.addWidget(save);buttons.addWidget(close);layout.addLayout(buttons)
         def apply():
             if self.busy:QMessageBox.information(dlg,'작업 중','현재 작업 종료 후 설정을 적용하세요.');return
-            self.folder.setText(folder.text());self.cfg['retries']=retry.value();self.cfg['fragments']=fragments.currentData()
+            self.folder.setText(folder.text());self.cfg['retries']=retry.value();self.cfg['fragments']=fragments.currentData();self.cfg['turbo_mode']=mode.currentData();self.cfg['line_mbps']=line.value();self.cfg['aria_auto']=aria.isChecked();self.cfg['parallel_media']=parallel.isChecked()
             if self.quality.findText(quality.currentText())>=0:self.quality.setCurrentText(quality.currentText())
             self.dark.setChecked(theme.currentText()=='Dark');self.auto.setChecked(auto.isChecked());self.persist_preferences();dlg.accept()
         save.clicked.connect(apply);close.clicked.connect(dlg.reject);dlg.show()
     def install_tools(self):
         if self.busy:return
-        if QMessageBox.question(self,'설치','누락된 FFmpeg / FFprobe 및 Deno만 WinGet으로 설치할까요?')!=QMessageBox.StandardButton.Yes:return
+        if QMessageBox.question(self,'설치','누락된 FFmpeg / FFprobe, Deno, Aria2c를 WinGet으로 설치할까요?')!=QMessageBox.StandardButton.Yes:return
         def work():
             failures=[]
-            for package,label,detect in [('Gyan.FFmpeg','FFmpeg / FFprobe',engine.ffmpeg_dir),('DenoLand.Deno','Deno',lambda:engine.tool_path('deno'))]:
+            for package,label,detect in [('Gyan.FFmpeg','FFmpeg / FFprobe',engine.ffmpeg_dir),('DenoLand.Deno','Deno',lambda:engine.tool_path('deno')),('aria2.aria2','Aria2c',lambda:engine.tool_path('aria2c'))]:
                 existing=detect()
                 if existing:
                     self.emit('log',f'{label}: 이미 설치됨 — {existing}')

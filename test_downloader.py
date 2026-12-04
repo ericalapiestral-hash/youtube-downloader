@@ -84,7 +84,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(e.fragment_count('bad'),8)
         self.assertEqual(e.fragment_count(99),8)
         with patch.object(e,'ffmpeg_dir',return_value='C:/ffmpeg/bin'),patch.object(e,'tool_path',return_value=None):
-            for n in (1,4,8,16):
+            for n in (1,4,8,16,32):
                 args=e.base_command(fragments=n)
                 self.assertEqual(args[args.index('--concurrent-fragments')+1],str(n))
             self.assertNotIn('--concurrent-fragments',e.base_command(metadata=True))
