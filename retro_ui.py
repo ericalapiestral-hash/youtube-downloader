@@ -29,6 +29,8 @@ import connector_icon
 import thumbnail_support
 import media_edit
 from editor_ui import EditorDialog
+from studio_ui import StudioDialog
+import studio_model
 import tempfile
 
 from retro_theme import stylesheet, platform_icon, DARK, LIGHT
@@ -119,7 +121,7 @@ class Window(QMainWindow):
         row.addWidget(self.button('↑ 위로',lambda:self.move(-1))); row.addWidget(self.button('↓ 아래로',lambda:self.move(1))); row.addWidget(self.button('선택 삭제',self.remove)); row.addWidget(self.button('완료 정리',self.clear_completed)); row.addStretch()
         self.count=QLabel('전체 0개 · 완료 0개',objectName='muted'); row.addWidget(self.count); ql.addLayout(row)
         row2=QHBoxLayout(); row2.setSpacing(8)
-        row2.addWidget(self.button('실패 항목 재시도',self.retry_failed)); row2.addWidget(self.button('완료 파일 실행',self.open_completed,False)); row2.addWidget(self.button('편집',self.edit_media)); row2.addStretch(); ql.addLayout(row2)
+        row2.addWidget(self.button('실패 항목 재시도',self.retry_failed)); row2.addWidget(self.button('완료 파일 실행',self.open_completed,False)); row2.addWidget(self.button('Studio 편집',self.edit_media)); row2.addStretch(); ql.addLayout(row2)
         self.table.cellDoubleClicked.connect(lambda *_:self.open_completed()); outer.addWidget(qbox,2)
         work=QGroupBox('전송 상태'); w=QVBoxLayout(work); w.setContentsMargins(16,22,16,16); w.setSpacing(8)
         progress=QHBoxLayout(); self.phase=QLabel('다운로드 준비 완료',objectName='phase'); progress.addWidget(self.phase,1); self.transfer=QLabel('속도 —  |  남은 시간 —',objectName='muted'); self.transfer.setWordWrap(True); progress.addWidget(self.transfer,1); w.addLayout(progress)
@@ -136,7 +138,7 @@ class Window(QMainWindow):
         self.auto.toggled.connect(self.set_auto_enabled); self.auto.toggled.connect(self.persist_preferences)
         filemenu=self.menuBar().addMenu('파일(&F)'); filemenu.addAction('저장 폴더 열기',self.open_folder); filemenu.addAction('종료',self.close)
         viewmenu=self.menuBar().addMenu('보기(&V)'); viewmenu.addAction('테마 전환',lambda:self.dark.toggle()); viewmenu.addAction('로그 보기',self.toggle_log)
-        toolmenu=self.menuBar().addMenu('도구(&T)'); toolmenu.addAction('미디어 편집',self.edit_media); toolmenu.addAction('도구 및 설정 관리',self.settings); toolmenu.addAction('필수 도구 설치',self.install_tools); toolmenu.addAction('엔진 업데이트',self.update_engine); toolmenu.addAction('프로그램 업데이트',lambda:self.check_update(False))
+        toolmenu=self.menuBar().addMenu('도구(&T)'); toolmenu.addAction('Connector Studio',self.edit_media);toolmenu.addAction('빠른 자르기 / 변환',lambda:self.edit_media(True)); toolmenu.addAction('도구 및 설정 관리',self.settings); toolmenu.addAction('필수 도구 설치',self.install_tools); toolmenu.addAction('엔진 업데이트',self.update_engine); toolmenu.addAction('프로그램 업데이트',lambda:self.check_update(False))
         helpmenu=self.menuBar().addMenu('도움말(&H)'); helpmenu.addAction('GitHub Releases',lambda:webbrowser.open('https://github.com/'+engine.REPO+'/releases')); helpmenu.addAction('정보 및 단축키',self.help)
         for seq,fn in [('Ctrl+L',self.focus_url),('Ctrl+Return',self.add),('F5',self.start),('Ctrl+O',self.open_folder),('Ctrl+,',self.settings),('Ctrl+E',self.edit_media),('Ctrl+T',lambda:self.dark.toggle()),('F1',self.help)]:
             shortcut=QShortcut(QKeySequence(seq),self); shortcut.activated.connect(fn); self.shortcuts.append(shortcut)
@@ -299,7 +301,7 @@ class Window(QMainWindow):
     def clear_completed(self):
         if self.busy:return
         self.jobs=[x for x in self.jobs if x[2]!='완료'];self.redraw()
-    def edit_media(self):
+    def edit_media(self,quick=False):
         if self.busy or self.editor_open or self.update_prompt:return
         ffdir=engine.ffmpeg_dir()
         if not ffdir:
@@ -314,7 +316,7 @@ class Window(QMainWindow):
             except (OSError,ValueError):pass
         self.editor_open=True
         try:
-            dlg=EditorDialog(self,ffdir,source,self.folder.text())
+            dlg=(EditorDialog if quick else StudioDialog)(self,ffdir,source,self.folder.text())
             accepted=dlg.exec()==QDialog.DialogCode.Accepted
             data=dlg.result_data
         finally:self.editor_open=False
@@ -322,10 +324,16 @@ class Window(QMainWindow):
         def work():
             dest=data['destination'];dest.parent.mkdir(parents=True,exist_ok=True)
             with tempfile.TemporaryDirectory(prefix='.connector-edit-',dir=dest.parent) as tmp:
-                temp=Path(tmp)/('export.'+data['fmt'])
-                cmd=media_edit.export_command(ffdir,data['source'],temp,data['start'],data['end'],data['info'],data['fmt'],data['fast'])
-                duration=data['end']-data['start']
-                self.emit('log','미디어 편집: '+str(data['source']))
+                if 'clips' in data:
+                    temp=Path(tmp)/'sequence.mp4'
+                    cmd=studio_model.render_command(ffdir,data['clips'],temp,data['resolution'],data['fps'],data['quality'])
+                    duration=studio_model.duration(data['clips'])
+                    original=data['clips'][0]['path']
+                else:
+                    temp=Path(tmp)/('export.'+data['fmt'])
+                    cmd=media_edit.export_command(ffdir,data['source'],temp,data['start'],data['end'],data['info'],data['fmt'],data['fast'])
+                    duration=data['end']-data['start'];original=data['source']
+                self.emit('log','미디어 편집: '+str(original))
                 with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS) as p:
                     with self.proc_lock:self.active_procs.add(p)
                     try:
@@ -340,7 +348,7 @@ class Window(QMainWindow):
                         with self.proc_lock:self.active_procs.discard(p)
                 if self.cancel.is_set():return
                 if rc:raise RuntimeError('FFmpeg 편집 실패 — 로그 확인')
-                output=media_edit.publish(temp,dest,data['source'])
+                output=media_edit.publish(temp,dest,original)
                 self.emit('progress',100);self.emit('log','편집 파일 저장: '+str(output));self.emit('edit_saved',str(output))
         self.bar.setValue(0);self.launch('미디어 편집 중',work,True)
 

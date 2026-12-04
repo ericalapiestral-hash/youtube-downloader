@@ -23,7 +23,7 @@ class MediaEditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);src=root/'original.mp4';src.write_bytes(b'original');tmp=root/'temp.mp4';tmp.write_bytes(b'edited')
             with self.assertRaises(FileExistsError):e.publish(tmp,src,src)
-            dest=root/'edited.mp4';self.assertEqual(e.publish(tmp,dest,src),dest)
+            dest=root/'edited.mp4';self.assertEqual(e.publish(tmp,dest,src),dest.resolve())
             self.assertEqual(src.read_bytes(),b'original');self.assertEqual(dest.read_bytes(),b'edited')
     def test_cover_not_video(self):
         info=e.probe_info({'format':{'duration':'2'},'streams':[{'codec_type':'video','disposition':{'attached_pic':1}},{'codec_type':'audio'}]})
