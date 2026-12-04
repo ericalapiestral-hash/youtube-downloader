@@ -107,7 +107,7 @@ try {
     if (!$test -and (Test-Path -LiteralPath $ack)) {
         try {
             Add-Type -AssemblyName System.Windows.Forms
-            [System.Windows.Forms.MessageBox]::Show("Update failed. Previous version restored if possible. Log: "+$log,"Downloader",'OK','Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("Update failed. Previous version restored if possible. Log: "+$log,"Connector",'OK','Error') | Out-Null
         } catch {}
     }
     exit 1

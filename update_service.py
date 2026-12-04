@@ -19,7 +19,7 @@ MAX_EXE=250*1024*1024
 class Cancelled(Exception):pass
 
 def open_url(url):
-    return urlopen(Request(url,headers={'User-Agent':'Downloader/'+engine.VERSION,'Accept':'application/json' if url==API else '*/*','Cache-Control':'no-cache'}),timeout=25)
+    return urlopen(Request(url,headers={'User-Agent':'Connector/'+engine.VERSION,'Accept':'application/json' if url==API else '*/*','Cache-Control':'no-cache'}),timeout=25)
 
 def read_small(url,limit=1024*1024):
     with open_url(url) as r:
@@ -31,7 +31,7 @@ def validate(info):
     tag=info.get('tag')
     if not isinstance(tag,str) or not re.fullmatch(r'v\d+\.\d+\.\d+',tag):raise ValueError('잘못된 버전 태그')
     name=info.get('name')
-    if name not in ('Downloader.exe','YouTubeDownloader.exe'):raise ValueError('잘못된 실행 파일 이름')
+    if name not in ('Connector.exe','Downloader.exe','YouTubeDownloader.exe'):raise ValueError('잘못된 실행 파일 이름')
     prefix=ROOT+'/releases/download/'+tag+'/'
     if info.get('url')!=prefix+name:raise ValueError('잘못된 업데이트 다운로드 주소')
     if info.get('checksum_url')!=prefix+'SHA256SUMS.txt':raise ValueError('잘못된 체크섬 주소')

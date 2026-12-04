@@ -21,7 +21,7 @@ class RetroUITests(unittest.TestCase):
             with patch.object(engine,'CONFIG',cfg), patch.object(engine,'HOME',Path(d)):
                 w=Window()
                 try:
-                    self.assertEqual(w.windowTitle(),'Downloader | Retro Modern')
+                    self.assertEqual(w.windowTitle(),'Connector | Retro Modern')
                     w.url.setText('https://youtu.be/one')
                     w.add()
                     w.url.setText('https://chzzk.naver.com/video/123')
@@ -29,6 +29,9 @@ class RetroUITests(unittest.TestCase):
                     w.add()
                     self.assertEqual(w.table.rowCount(),2)
                     self.assertEqual(w.table.columnCount(),5)
+                    self.assertFalse(w.windowIcon().isNull())
+                    self.assertIn('썸네일',[w.kind.itemText(i) for i in range(w.kind.count())])
+                    self.assertEqual(len(w.jobs[0][0]),5)
                     self.assertGreaterEqual(w.add_btn.minimumHeight(),32)
                     w.resize(820,620);w.show();self.app.processEvents()
                     self.assertTrue(w.scroll.widgetResizable())

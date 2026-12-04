@@ -3,7 +3,7 @@ import ipaddress, hashlib, io, json, os, queue, re, shutil, subprocess, sys, thr
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-VERSION = '3.6.0'
+VERSION = '3.7.0'
 REPO = 'ericalapiestral-hash/youtube-downloader'
 HOME = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'YouTubeDownloader'
 ENGINE = HOME / 'yt-dlp.exe'
@@ -96,6 +96,8 @@ def normalize_url(s):
 
 def release_asset_name(rel):
     names={a.get('name') for a in rel.get('assets',[])}
+    if 'Connector.exe' in names:
+        return 'Connector.exe'
     if 'Downloader.exe' in names:
         return 'Downloader.exe'
     if 'YouTubeDownloader.exe' in names:
@@ -107,7 +109,7 @@ def version(s):
     return tuple(map(int,m.groups())) if m else None
 
 def request(url):
-    return urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Downloader/'+VERSION,'Accept':'application/vnd.github+json' if 'api.github.com' in url else '*/*'}),timeout=30)
+    return urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Connector/'+VERSION,'Accept':'application/vnd.github+json' if 'api.github.com' in url else '*/*'}),timeout=30)
 
 def release(repo):
     with request('https://api.github.com/repos/'+repo+'/releases/latest') as r:
@@ -270,7 +272,7 @@ def safe_completed_path(raw, folder):
     """Open only an existing media file written inside the requested directory."""
     p=Path(raw).resolve()
     root=Path(folder).expanduser().resolve()
-    if p.is_relative_to(root) and p.is_file() and p.suffix.lower() in ('.mp4','.mp3','.m4a','.wav','.mkv','.webm'):
+    if p.is_relative_to(root) and p.is_file() and p.suffix.lower() in ('.mp4','.mp3','.m4a','.wav','.mkv','.webm','.jpg','.jpeg','.png','.webp','.gif','.avif','.bmp'):
         return p
     return None
 

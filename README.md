@@ -1,3 +1,6 @@
+# Connector
+Formerly Downloader. 기존 설정과 업데이트 호환성을 유지합니다.
+
 # Downloader 3.1 — Retro Modern
 
 Windows 10/11 x64용 다중 플랫폼 영상 다운로드 GUI. YouTube, 치지직, SOOP, Twitch, Kick, TikTok, Instagram, X, Vimeo, 네이버 TV 등 yt-dlp가 처리하는 공개 영상 주소를 지원합니다. 다운로드 권한이 있는 콘텐츠에만 사용하세요.
@@ -47,3 +50,6 @@ WinGet 설치 경로, 레지스트리 PATH, FFmpeg/FFprobe 쌍을 확인합니�
 
 ## 3.6.0 Platform Profiles
 YouTube는 yt-dlp 단일 작업에서 선택된 영상/음원 다운로드와 FFmpeg 병합을 처리하며 기존 수동 분리 다운로드는 사용하지 않습니다. HTTP는 Aria2c(설치된 경우), DASH/HLS는 네이티브 엔진을 사용합니다. 치지직/SOOP 다시보기는 3.5.0의 전송 옵션과 분리 지원을 유지합니다. Twitch/Kick는 네이티브 HLS, 클립은 기존 범위 보존 경로, 기타 사이트는 일반 자동 프로필을 사용합니다. 플랫폼별 학습 및 100Mbps 기준 9MB/s 목표 달성 여부를 로그에 표시합니다. 속도 보장은 불가능하며 단위는 MB/s입니다. 기존 업데이트 검사 유지.
+
+## 3.7.0 Connector
+앱 이름 및 EXE 아이콘을 Connector 매듭 로고로 변경했습니다. 기존 업데이트 호환성을 위해 동일 바이너리를 Connector.exe, Downloader.exe, YouTubeDownloader.exe로 배포합니다. 기존 설치는 실행 파일명이 자동 변경되지 않을 수 있습니다. 기존 설정 폴더 유지. 파일 형식 '썸네일' 또는 영상 정보의 '썸네일만 저장'으로 공개 커버 이미지 원본을 따로 다운로드할 수 있습니다. '영상·음원과 썸네일 함께 저장' 체크 상태는 항목마다 기록합니다. 원본 JPEG/PNG/WebP 등의 형식을 유지하며 동명 파일을 덮어쓰지 않습니다. 썸네일이 없는 경우 오류를 기록하며 영상 저장 결과는 유지합니다. 썸네일 전용 다운로드에는 FFmpeg가 필요하지 않습니다.
