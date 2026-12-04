@@ -3,7 +3,7 @@ import ipaddress, hashlib, io, json, os, queue, re, shutil, subprocess, sys, thr
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-VERSION = '3.5.0'
+VERSION = '3.6.0'
 REPO = 'ericalapiestral-hash/youtube-downloader'
 HOME = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'YouTubeDownloader'
 ENGINE = HOME / 'yt-dlp.exe'
@@ -249,8 +249,8 @@ def base_command(retries=10,url=None,metadata=False,fragments=8,aria=None):
         fragments=1
         aria=None
     if not metadata:
-        from turbo import downloader_args
-        args+=downloader_args(fragment_count(fragments),aria)
+        from turbo import downloader_args, profile_for
+        args+=downloader_args(fragment_count(fragments),aria,profile_for(platform_for(url or ''),is_clip(url or '')))
     if ffdir:args+=['--ffmpeg-location',ffdir]
     if deno:args+=['--js-runtimes','deno:'+deno]
     return args

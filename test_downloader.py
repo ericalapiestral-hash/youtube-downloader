@@ -110,3 +110,12 @@ class Tests(unittest.TestCase):
             self.assertEqual(args[args.index('--concurrent-fragments')+1],'1')
             self.assertNotIn('aria2c',args)
             self.assertTrue((ensure_plugin(d)/'chzzk-public-clip'/'yt_dlp_plugins'/'extractor'/'downloader_chzzk.py').is_file())
+
+    def test_youtube_profile_command(self):
+        import youtube_downloader as e
+        from unittest.mock import patch
+        with patch.object(e,'ffmpeg_dir',return_value='C:/ffmpeg/bin'),patch.object(e,'tool_path',return_value=None):
+            args=e.base_command(url='https://youtu.be/ABC',fragments=16,aria='aria2c')
+            self.assertIn('--min-split-size=2M',' '.join(args))
+            args=e.base_command(url='https://chzzk.naver.com/video/123',fragments=16,aria='aria2c')
+            self.assertIn('--min-split-size=4M',' '.join(args))

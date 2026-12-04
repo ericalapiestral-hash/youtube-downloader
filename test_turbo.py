@@ -33,3 +33,16 @@ class TurboTests(unittest.TestCase):
         self.assertEqual(m.sample('main','at 10MiB/s'),10*1024**2)
         avg,peak=m.summary()
         self.assertEqual(avg,peak)
+
+    def test_platform_profiles(self):
+        self.assertEqual(turbo.profile_for('YouTube'),'youtube')
+        self.assertEqual(turbo.profile_for('치지직'),'chzzk')
+        self.assertEqual(turbo.profile_for('SOOP'),'soop')
+        self.assertEqual(turbo.profile_for('YouTube',True),'clip')
+        self.assertFalse(turbo.profile_policy('youtube')['parallel'])
+        self.assertTrue(turbo.profile_policy('chzzk')['parallel'])
+        self.assertIn('--min-split-size=2M',' '.join(turbo.downloader_args(16,'aria2c','youtube')))
+        self.assertIn('--min-split-size=4M',' '.join(turbo.downloader_args(16,'aria2c','soop')))
+        self.assertNotIn('aria2c',turbo.downloader_args(16,'aria2c','twitch'))
+        self.assertEqual(turbo.throughput_target(100),9e6)
+        self.assertLess(turbo.throughput_target(50),9e6)

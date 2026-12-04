@@ -375,21 +375,27 @@ class Window(QMainWindow):
                 if self.cancel.is_set():break
                 self.emit('row',(i,'다운로드 중'));self.emit('job_progress',(i,0));self.emit('progress',0);self.emit('log',u);self.emit('log','콘텐츠: '+engine.media_label(u))
                 meter=turbo.Meter()
-                host=urlparse(u).hostname or 'unknown'
+                profile=turbo.profile_for(engine.platform_for(u),engine.is_clip(u))
+                policy=turbo.profile_policy(profile)
+                # Share learning across aliases such as youtube.com and youtu.be,
+                # but not across platforms or clip/replay strategies.
+                host=profile if profile!='generic' else (urlparse(u).hostname or 'unknown')
                 n=1 if engine.is_clip(u) else turbo.initial_connections(mode,self.speed_history,host,cap,line_mbps)
-                self.emit('log',f'가속 모드: {n}개 · HTTP { "Aria2c" if aria else "native" } · HLS/DASH native')
+                job_aria=aria if policy['aria'] else None
+                self.emit('log','다운로드 프로필: '+policy['label'])
+                self.emit('log',f'가속 모드: {n}개 · HTTP { "Aria2c" if job_aria else "native" } · HLS/DASH native')
                 try:
                     Path(d).mkdir(parents=True,exist_ok=True)
                     result=None;slowed=False
-                    if parallel and k=='MP4' and n>=4 and not engine.is_clip(u):
+                    if parallel and policy['parallel'] and k=='MP4' and n>=4 and not engine.is_clip(u):
                         try:info=self.inspect_selection(u,q,k)
                         except (OSError,subprocess.TimeoutExpired):info=None
                         ids=turbo.separate_formats(info or {})
                         if ids and not self.cancel.is_set():
-                            result=self.parallel_media(i,u,q,d,retries,n,aria,meter,info,ids)
+                            result=self.parallel_media(i,u,q,d,retries,n,job_aria,meter,info,ids)
                     if self.cancel.is_set():self.emit('row',(i,'취소'));break
                     if result is None:
-                        result=self.run_transfer(self.media_command(u,q,k,d,retries,n,aria),i,meter)
+                        result=self.run_transfer(self.media_command(u,q,k,d,retries,n,job_aria),i,meter)
                     if result['rc'] and not result['throttle'] and not self.cancel.is_set():
                         # Resume at lower concurrency after transient errors; native fallback for external/parallel failures.
                         n=turbo.lower(n);slowed=True
@@ -404,6 +410,9 @@ class Window(QMainWindow):
                         self.emit('log',f'다음 작업 추천 연결: {next_n}개')
                         self.emit('persist_speed',None)
                     self.emit('log',f'속도 표본 평균 {avg/1e6:.2f} MB/s · 최고 {peak/1e6:.2f} MB/s')
+                    if not result['rc'] and not self.cancel.is_set() and avg>0 and not engine.is_clip(u):
+                        target=turbo.throughput_target(line_mbps)
+                        self.emit('log',f'{profile} 속도 목표 {target/1e6:.1f} MB/s: '+('달성' if avg>=target else '미달 — 서버/프로토콜 상태 및 다음 연결 수 확인'))
                     if self.cancel.is_set():self.emit('row',(i,'취소'))
                     elif result['rc']:
                         failures+=1;self.emit('row',(i,'실패'))

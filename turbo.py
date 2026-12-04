@@ -9,14 +9,39 @@ from pathlib import Path
 
 MODES=(1,2,4,8,16,32)
 
-def downloader_args(n,aria=None):
+def profile_for(platform,clip=False):
+    """Choose independently tuned strategies, without overriding site access rules."""
+    if clip:return 'clip'
+    return {'YouTube':'youtube','치지직':'chzzk','SOOP':'soop','Twitch':'twitch','Kick':'kick'}.get(platform,'generic')
+
+def profile_policy(profile):
+    # Replay platforms retain their known-good 3.5 transfer path.
+    return {
+        'youtube':dict(label='YouTube · 단일 엔진 / 영상·음원 자동 병합',parallel=False,aria=True),
+        'chzzk':dict(label='치지직 · 다시보기 HLS/DASH 병렬',parallel=True,aria=True),
+        'soop':dict(label='SOOP · 다시보기 / 분할 VOD',parallel=True,aria=True),
+        'twitch':dict(label='Twitch · HLS 네이티브',parallel=False,aria=False),
+        'kick':dict(label='Kick · HLS 네이티브',parallel=False,aria=False),
+        'clip':dict(label='클립 · 원본 범위 보존',parallel=False,aria=False),
+        'generic':dict(label='일반 영상 · 프로토콜 자동 선택',parallel=True,aria=True),
+    }.get(profile,dict(label='일반 영상',parallel=True,aria=True))
+
+def throughput_target(line_mbps):
+    return min(9e6,max(0,float(line_mbps))*1e6/8*.92)
+
+def downloader_args(n,aria=None,profile='generic'):
     n=max(1,min(32,int(n)))
+    if not profile_policy(profile)['aria']:aria=None
+    if profile=='clip':n=1
     args=['--concurrent-fragments',str(n),'--buffer-size','1M','--continue',
           '--retry-sleep','http:exp=1:20','--retry-sleep','fragment:exp=1:20']
     if aria:
         x=min(n,16)
+        # Smaller split threshold helps shorter direct HTTP videos; use the
+        # same tested replay configuration for the other platforms.
+        split_size='2M' if profile=='youtube' else '4M'
         args+=['--downloader',str(aria),'--downloader','dash,m3u8:native',
-               '--downloader-args',f'aria2c:--max-connection-per-server={x} --split={x} --min-split-size=4M --disk-cache=64M --file-allocation=none --max-tries=2 --retry-wait=5 --summary-interval=1 --console-log-level=warn']
+               '--downloader-args',f'aria2c:--max-connection-per-server={x} --split={x} --min-split-size={split_size} --disk-cache=64M --file-allocation=none --max-tries=2 --retry-wait=5 --summary-interval=1 --console-log-level=warn']
     else:args+=['--downloader','native']
     return args
 
