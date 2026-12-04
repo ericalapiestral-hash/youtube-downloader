@@ -3,7 +3,7 @@ import ipaddress, hashlib, io, json, os, queue, re, shutil, subprocess, sys, thr
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-VERSION = '3.1.0'
+VERSION = '3.1.1'
 REPO = 'ericalapiestral-hash/youtube-downloader'
 HOME = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'YouTubeDownloader'
 ENGINE = HOME / 'yt-dlp.exe'
@@ -133,14 +133,82 @@ def format_args(q, kind):
     return ['-f',f'bv*{cap}+ba/b{cap}/bv*{unknown}+ba/b{unknown}',
             '--merge-output-format','mp4','--remux-video','mp4']
 
-def tool_path(name):
-    return shutil.which(name) or shutil.which(name+'.exe')
+def registry_paths():
+    if os.name!='nt':return []
+    import winreg
+    out=[]
+    for hive,key in ((winreg.HKEY_CURRENT_USER,r'Environment'),(winreg.HKEY_LOCAL_MACHINE,r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment')):
+        try:
+            with winreg.OpenKey(hive,key) as k:
+                value,_=winreg.QueryValueEx(k,'Path')
+                out.extend(os.path.expandvars(x.strip().strip('"')) for x in value.split(os.pathsep) if x.strip())
+        except OSError:pass
+    return out
 
-def base_command(retries=10):
+def package_dirs(name):
+    """Search only known install roots and relevant WinGet packages."""
+    package='DenoLand.Deno' if name=='deno' else 'Gyan.FFmpeg'
+    roots=[]
+    for key in ('LOCALAPPDATA','ProgramFiles','ProgramFiles(x86)'):
+        value=os.environ.get(key)
+        if value:roots.append(Path(value)/'Microsoft'/'WinGet' if key=='LOCALAPPDATA' else Path(value)/'WinGet')
+    for root in roots:
+        yield root/'Links'
+        try:
+            for p in (root/'Packages').glob(package+'_*'):
+                yield p
+                yield p/'bin'
+                for sub in p.glob('*'):
+                    if sub.is_dir():
+                        yield sub
+                        yield sub/'bin'
+        except OSError:pass
+    if name=='deno':
+        yield Path.home()/'.deno'/'bin'
+        if os.environ.get('DENO_INSTALL'):yield Path(os.environ['DENO_INSTALL'])/'bin'
+    else:
+        for key in ('ProgramFiles','ProgramFiles(x86)','LOCALAPPDATA'):
+            if os.environ.get(key):yield Path(os.environ[key])/'ffmpeg'/'bin'
+        if os.environ.get('SystemDrive'):yield Path(os.environ['SystemDrive']+'\\')/'ffmpeg'/'bin'
+
+def tool_candidates(name):
+    seen=set()
+    exe=name+'.exe' if os.name=='nt' else name
+    paths=[shutil.which(name),shutil.which(name+'.exe')]
+    paths += [str(Path(p)/exe) for p in registry_paths()]
+    paths += [str(p/exe) for p in package_dirs(name)]
+    for value in paths:
+        if not value:continue
+        try:
+            p=Path(value).resolve(strict=True)
+            if p.is_file() and p not in seen:
+                seen.add(p);yield p
+        except (OSError,RuntimeError):pass
+
+def tool_path(name):
+    return next((str(p) for p in tool_candidates(name)),None)
+
+def ffmpeg_dir():
+    for p in tool_candidates('ffmpeg'):
+        companion=p.with_name('ffprobe.exe' if p.suffix.lower()=='.exe' else 'ffprobe')
+        if companion.is_file():return str(p.parent)
+    return None
+
+def tool_status():
+    return {'FFmpeg / FFprobe':ffmpeg_dir(),'Deno':tool_path('deno')}
+
+def winget_no_upgrade(returncode):
+    return (returncode & 0xffffffff)==0x8A15002B
+
+def base_command(retries=10,url=None,metadata=False):
     deno=tool_path('deno')
-    if not deno or not tool_path('ffmpeg') or not tool_path('ffprobe'):
-        raise RuntimeError('FFmpeg, FFprobe, Deno를 설치하고 프로그램을 다시 시작하세요.')
-    return [str(ENGINE),'--ignore-config','--no-playlist','--no-colors','--concat-playlist','multi_video','--retries',str(retries),'--fragment-retries',str(retries),'--abort-on-unavailable-fragments','--js-runtimes','deno:'+deno]
+    ffdir=ffmpeg_dir()
+    if not ffdir and not metadata:
+        raise RuntimeError('FFmpeg 및 FFprobe 실행 파일을 찾을 수 없습니다. 도구 관리에서 설치 상태를 확인하세요.')
+    args=[str(ENGINE),'--ignore-config','--no-playlist','--no-colors','--concat-playlist','multi_video','--retries',str(retries),'--fragment-retries',str(retries),'--abort-on-unavailable-fragments']
+    if ffdir:args+=['--ffmpeg-location',ffdir]
+    if deno:args+=['--js-runtimes','deno:'+deno]
+    return args
 
 def available_heights(info):
     """Only advertised video heights; split VOD uses common heights."""

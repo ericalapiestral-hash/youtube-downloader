@@ -141,7 +141,7 @@ class Window(QMainWindow):
         QMessageBox.information(self,'Downloader / Retro Modern','Ctrl+L URL · Enter 영상 정보 · Ctrl+Enter 대기열 추가\nF5 다운로드 · Ctrl+O 폴더 · Ctrl+, 설정 · Ctrl+T 테마\nDelete 선택 행 삭제 · F1 도움말\n다운로드 권한이 있는 영상에만 사용하세요.')
     def toggle_log(self):self.log.setVisible(not self.log.isVisible())
     def refresh_tools(self):
-        ok=all(engine.tool_path(x) for x in ('ffmpeg','ffprobe','deno')); self.tools.setText('FFmpeg / Deno: '+('READY' if ok else '설치 필요'))
+        states=engine.tool_status(); self.tools.setText('FFmpeg: '+('READY' if states['FFmpeg / FFprobe'] else '설치 필요')+'  |  Deno: '+('READY' if states['Deno'] else '선택 설치'))
     def invalidate_preview(self,*_):
         self.preview_key=None;self.metadata=None; self.platform.setText('플랫폼: '+engine.platform_for(self.url.text().strip())); self.title.setText('영상 정보 확인 대기'); self.title.setToolTip(''); self.info.setText('재생시간 —  |  용량 —'); self.thumb.setPixmap(QPixmap()); self.thumb.setText('VIDEO PREVIEW')
         old=self.quality.currentText(); self.quality.blockSignals(True);self.quality.clear();self.quality.addItems(['최고 화질','2160p','1440p','1080p','720p','480p','360p']);self.quality.setCurrentText(old);self.quality.blockSignals(False)
@@ -189,14 +189,14 @@ class Window(QMainWindow):
             except Exception as e:self.emit('log',str(e)); self.emit('done','실패 — 로그 확인')
         threading.Thread(target=work,daemon=True).start();return True
     def auto_preview(self):
-        if not self.busy and self.job(True) and all(engine.tool_path(x) for x in ('ffmpeg','ffprobe','deno')):self.preview(True)
+        if not self.busy and self.job(True):self.preview(True)
     def preview(self,quiet=False):
         j=self.job(quiet)
         if not j:return
         if self.busy or self.preview_key==j[0]:return
         self.title.setText('영상 정보를 불러오는 중…')
         def work():
-            engine.engine_ready(); cmd=engine.base_command()+['--skip-download','--dump-single-json','--',engine.normalize_url(j[0])]
+            engine.engine_ready(); cmd=engine.base_command(url=j[0],metadata=True)+['--skip-download','--dump-single-json','--',engine.normalize_url(j[0])]
             r=subprocess.run(cmd,capture_output=True,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS,timeout=90)
             if r.returncode: raise RuntimeError(r.stderr)
             x=json.loads(r.stdout); duration=engine.duration_label(x); data=b''
@@ -270,7 +270,7 @@ class Window(QMainWindow):
                 self.emit('row',(i,'다운로드 중'));self.emit('job_progress',(i,0));self.emit('progress',0);self.emit('log',u)
                 try:
                     Path(d).mkdir(parents=True,exist_ok=True)
-                    cmd=engine.base_command(retries)+engine.format_args(q,k)+['--newline','--progress','--no-simulate','--print','after_move:__DOWNLOADER_FILE__%(filepath)j','--windows-filenames','-P',d,'-o','%(title).160B [%(extractor_key)s-%(id)s].%(ext)s','--',engine.normalize_url(u)]
+                    cmd=engine.base_command(retries,url=u)+engine.format_args(q,k)+['--newline','--progress','--no-simulate','--print','after_move:__DOWNLOADER_FILE__%(filepath)j','--windows-filenames','-P',d,'-o','%(title).160B [%(extractor_key)s-%(id)s].%(ext)s','--',engine.normalize_url(u)]
                     with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS) as p:
                         self.proc=p
                         if self.cancel.is_set():self.kill(p)
@@ -312,8 +312,8 @@ class Window(QMainWindow):
             g.addWidget(QLabel(key+'  /  '+desc),i,0);labels[key]=QLabel();g.addWidget(labels[key],i,1)
         def refresh():
             labels['yt-dlp'].setText('설치됨' if engine.ENGINE.exists() else '설치 필요')
-            labels['FFmpeg'].setText('READY' if engine.tool_path('ffmpeg') and engine.tool_path('ffprobe') else '설치 필요')
-            labels['Deno'].setText('READY' if engine.tool_path('deno') else '설치 필요')
+            labels['FFmpeg'].setText('READY' if engine.ffmpeg_dir() else '설치 필요');labels['FFmpeg'].setToolTip(engine.ffmpeg_dir() or 'FFmpeg / FFprobe 경로 미확인')
+            labels['Deno'].setText('READY' if engine.tool_path('deno') else '선택 설치');labels['Deno'].setToolTip(engine.tool_path('deno') or 'YouTube 지원용')
             labels['Downloader'].setText('v'+engine.VERSION)
         refresh(); timer=QTimer(dlg);timer.timeout.connect(refresh);timer.start(1000);dlg.finished.connect(timer.stop)
         def act(fn):
@@ -345,12 +345,30 @@ class Window(QMainWindow):
         save.clicked.connect(apply);close.clicked.connect(dlg.reject);dlg.show()
     def install_tools(self):
         if self.busy:return
-        if QMessageBox.question(self,'설치','winget으로 FFmpeg와 Deno를 설치할까요? 설치 후 앱을 다시 시작하세요.')!=QMessageBox.StandardButton.Yes:return
+        if QMessageBox.question(self,'설치','누락된 FFmpeg / FFprobe 및 Deno만 WinGet으로 설치할까요?')!=QMessageBox.StandardButton.Yes:return
         def work():
-            for package in ('Gyan.FFmpeg','DenoLand.Deno'):
-                r=subprocess.run(['winget','install','-e','--id',package,'--accept-package-agreements','--accept-source-agreements'],capture_output=True,text=True,errors='replace',creationflags=engine.FLAGS)
-                self.emit('log',r.stdout+r.stderr)
-                if r.returncode:raise RuntimeError(f'{package} 설치 결과를 확인하세요.')
+            failures=[]
+            for package,label,detect in [('Gyan.FFmpeg','FFmpeg / FFprobe',engine.ffmpeg_dir),('DenoLand.Deno','Deno',lambda:engine.tool_path('deno'))]:
+                existing=detect()
+                if existing:
+                    self.emit('log',f'{label}: 이미 설치됨 — {existing}')
+                    continue
+                self.emit('log',f'{label}: 설치 및 경로 확인 중')
+                try:
+                    r=subprocess.run(['winget','install','-e','--id',package,'--accept-package-agreements','--accept-source-agreements','--disable-interactivity'],capture_output=True,text=True,errors='replace',creationflags=engine.FLAGS,timeout=600)
+                    self.emit('log',r.stdout+r.stderr)
+                    if engine.winget_no_upgrade(r.returncode):
+                        self.emit('log',f'{label}: 이미 최신 버전으로 등록됨')
+                    elif r.returncode:
+                        self.emit('log',f'{label}: WinGet 종료 코드 0x{r.returncode & 0xffffffff:08X}')
+                except (OSError,subprocess.TimeoutExpired) as e:self.emit('log',f'{label}: {e}')
+                found=detect()
+                if found:self.emit('log',f'{label}: 실행 파일 발견 — {found}')
+                else:
+                    self.emit('log',f'{label}: 실행 파일을 찾지 못했습니다. 새 CMD에서 where 명령으로 확인하세요.')
+                    failures.append(label)
+            if failures:raise RuntimeError('경로 확인 필요: '+', '.join(failures))
+            self.emit('log','필수 도구 확인 완료. 재시작 없이 다운로드를 다시 시도할 수 있습니다.')
         self.launch('필수 도구 설치 중',work)
     def update_engine(self):self.launch('엔진 업데이트',lambda:self.emit('log',engine.engine_ready(True)))
     def lookup_update(self,silent):

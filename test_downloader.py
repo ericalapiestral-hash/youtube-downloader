@@ -48,3 +48,31 @@ class Tests(unittest.TestCase):
             self.assertEqual(safe_completed_path(str(p),d),p.resolve())
             bad=Path(d)/'bad.exe';bad.touch()
             self.assertIsNone(safe_completed_path(str(bad),d))
+
+    def test_winget_no_upgrade(self):
+        import youtube_downloader as e
+        self.assertTrue(e.winget_no_upgrade(0x8A15002B))
+        self.assertTrue(e.winget_no_upgrade(-1978335189))
+        self.assertFalse(e.winget_no_upgrade(1))
+    def test_dependency_policy_and_paths(self):
+        import youtube_downloader as e
+        from unittest.mock import patch
+        with patch.object(e,'ffmpeg_dir',return_value='C:/ffmpeg/bin'),patch.object(e,'tool_path',return_value=None):
+            args=e.base_command(url='https://chzzk.naver.com/video/123')
+            self.assertIn('--ffmpeg-location',args)
+            self.assertNotIn('--js-runtimes',args)
+        with patch.object(e,'ffmpeg_dir',return_value=None),patch.object(e,'tool_path',return_value=None):
+            self.assertIsInstance(e.base_command(metadata=True),list)
+            with self.assertRaises(RuntimeError):e.base_command()
+    def test_ffmpeg_pair(self):
+        import youtube_downloader as e
+        from unittest.mock import patch
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'ffmpeg.exe';p.touch()
+            with patch.object(e,'tool_candidates',return_value=iter([p])):
+                self.assertIsNone(e.ffmpeg_dir())
+            p.with_name('ffprobe.exe').touch()
+            with patch.object(e,'tool_candidates',return_value=iter([p])):
+                self.assertEqual(e.ffmpeg_dir(),str(p.parent))

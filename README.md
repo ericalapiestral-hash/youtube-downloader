@@ -26,3 +26,6 @@ Python 3.12에서 `python -m pip install -r requirements.txt`, `python youtube_d
 
 ## Retro Modern 3.1
 8px 기반 간격, 작은 창에서는 세로 배치 및 스크롤, Dark/Light 팔레트, 플랫폼 아이콘, 대기열 진행률, 실제 메타데이터 기반 해상도, 실패/취소 항목 재시도, 완료 파일 실행, 별도 도구 및 설정 창을 지원합니다. 진행률은 현재 영상/음원 스트림 기준이며 병합 중에는 후처리 상태가 표시됩니다. 완료 파일은 세션 중 기록된 경로로 실행합니다. Ctrl+L / Ctrl+Enter / F5 / Ctrl+O / Ctrl+, / Ctrl+T / Delete / F1 지원. Windows 고DPI는 Qt 자동 스케일링과 스크롤 레이아웃을 사용합니다.
+
+## 3.1.1 구성 요소 인식 수정
+WinGet 설치 경로, 레지스트리 PATH, FFmpeg/FFprobe 쌍을 확인합니다. 이미 설치된 도구는 건너뛰고 WinGet의 업데이트 없음 응답은 별도 처리하며 다음 도구를 계속 설치합니다. Deno 없이도 치지직 등 영상 다운로드를 시도할 수 있습니다. FFmpeg 경로는 yt-dlp에 직접 전달됩니다. 메타데이터 조회는 FFmpeg 없이도 시도합니다. 사용자 지정 설치 경로는 Windows PATH에 등록해야 할 수 있습니다.
