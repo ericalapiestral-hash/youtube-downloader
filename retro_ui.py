@@ -31,6 +31,8 @@ import media_edit
 from editor_ui import EditorDialog
 from studio_ui import StudioDialog
 import studio_model
+import subtitle_model
+from subtitle_ui import SubtitleDialog
 import tempfile
 
 from retro_theme import stylesheet, platform_icon, DARK, LIGHT
@@ -73,13 +75,17 @@ class Window(QMainWindow):
         central=QWidget(); self.setCentralWidget(central)
         root=QVBoxLayout(central); root.setContentsMargins(0,0,0,0); root.setSpacing(0)
         self.scroll=QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.workspace_nav=QFrame(objectName='commandBar');nav=QHBoxLayout(self.workspace_nav);nav.setContentsMargins(20,10,20,10);nav.setSpacing(8)
+        self.extract_nav=self.button('영상 추출  /  Extract',lambda:self.url.setFocus(),False);self.extract_nav.setObjectName('primary');nav.addWidget(self.extract_nav,1)
+        self.studio_nav=self.button('영상 편집  /  Studio',lambda:self.edit_media(),False);nav.addWidget(self.studio_nav,1)
+        self.subtitle_nav=self.button('자막 편집  /  Subtitle',self.edit_subtitles,False);nav.addWidget(self.subtitle_nav,1);root.addWidget(self.workspace_nav)
         root.addWidget(self.scroll,1)
         content=QWidget(); self.scroll.setWidget(content)
         outer=QVBoxLayout(content); outer.setContentsMargins(20,20,20,20); outer.setSpacing(16)
         banner=QFrame(objectName='banner'); h=QHBoxLayout(banner); h.setContentsMargins(20,18,20,18); h.setSpacing(16)
         self.brand_icon=QLabel(alignment=Qt.AlignmentFlag.AlignCenter);self.brand_icon.setFixedSize(56,56);h.addWidget(self.brand_icon)
         brand=QVBoxLayout(); brand.setSpacing(4)
-        brand.addWidget(QLabel('Connector',objectName='brand')); brand.addWidget(QLabel('MEDIA DOWNLOADER  /  MONO',objectName='subtitle')); h.addLayout(brand,1)
+        brand.addWidget(QLabel('Connector',objectName='brand')); brand.addWidget(QLabel('MEDIA WORKSPACE  /  MONO',objectName='subtitle')); h.addLayout(brand,1)
         h.addWidget(QLabel('v'+engine.VERSION+'\nMONO EDITION',objectName='version',alignment=Qt.AlignmentFlag.AlignRight)); outer.addWidget(banner)
         self.top_layout=QHBoxLayout(); self.top_layout.setSpacing(16); outer.addLayout(self.top_layout)
         self.form=QGroupBox('다운로드 설정'); g=QGridLayout(self.form); g.setContentsMargins(16,22,16,16); g.setHorizontalSpacing(8); g.setVerticalSpacing(8)
@@ -121,7 +127,7 @@ class Window(QMainWindow):
         row.addWidget(self.button('↑ 위로',lambda:self.move(-1))); row.addWidget(self.button('↓ 아래로',lambda:self.move(1))); row.addWidget(self.button('선택 삭제',self.remove)); row.addWidget(self.button('완료 정리',self.clear_completed)); row.addStretch()
         self.count=QLabel('전체 0개 · 완료 0개',objectName='muted'); row.addWidget(self.count); ql.addLayout(row)
         row2=QHBoxLayout(); row2.setSpacing(8)
-        row2.addWidget(self.button('실패 항목 재시도',self.retry_failed)); row2.addWidget(self.button('완료 파일 실행',self.open_completed,False)); row2.addWidget(self.button('Studio 편집',self.edit_media)); row2.addStretch(); ql.addLayout(row2)
+        row2.addWidget(self.button('실패 항목 재시도',self.retry_failed)); row2.addWidget(self.button('완료 파일 실행',self.open_completed,False)); row2.addWidget(self.button('Studio 편집',lambda:self.edit_media()));row2.addWidget(self.button('자막 편집',self.edit_subtitles)); row2.addStretch(); ql.addLayout(row2)
         self.table.cellDoubleClicked.connect(lambda *_:self.open_completed()); outer.addWidget(qbox,2)
         work=QGroupBox('전송 상태'); w=QVBoxLayout(work); w.setContentsMargins(16,22,16,16); w.setSpacing(8)
         progress=QHBoxLayout(); self.phase=QLabel('다운로드 준비 완료',objectName='phase'); progress.addWidget(self.phase,1); self.transfer=QLabel('속도 —  |  남은 시간 —',objectName='muted'); self.transfer.setWordWrap(True); progress.addWidget(self.transfer,1); w.addLayout(progress)
@@ -138,9 +144,10 @@ class Window(QMainWindow):
         self.auto.toggled.connect(self.set_auto_enabled); self.auto.toggled.connect(self.persist_preferences)
         filemenu=self.menuBar().addMenu('파일(&F)'); filemenu.addAction('저장 폴더 열기',self.open_folder); filemenu.addAction('종료',self.close)
         viewmenu=self.menuBar().addMenu('보기(&V)'); viewmenu.addAction('테마 전환',lambda:self.dark.toggle()); viewmenu.addAction('로그 보기',self.toggle_log)
-        toolmenu=self.menuBar().addMenu('도구(&T)'); toolmenu.addAction('Connector Studio',self.edit_media);toolmenu.addAction('빠른 자르기 / 변환',lambda:self.edit_media(True)); toolmenu.addAction('도구 및 설정 관리',self.settings); toolmenu.addAction('필수 도구 설치',self.install_tools); toolmenu.addAction('엔진 업데이트',self.update_engine); toolmenu.addAction('프로그램 업데이트',lambda:self.check_update(False))
+        workspace=self.menuBar().addMenu('작업 공간(&W)');workspace.addAction('영상 추출',self.focus_url);workspace.addAction('Connector Studio',lambda:self.edit_media());workspace.addAction('자막 편집',self.edit_subtitles)
+        toolmenu=self.menuBar().addMenu('도구(&T)');toolmenu.addAction('빠른 자르기 / 변환',lambda:self.edit_media(True)); toolmenu.addAction('도구 및 설정 관리',self.settings); toolmenu.addAction('필수 도구 설치',self.install_tools); toolmenu.addAction('엔진 업데이트',self.update_engine); toolmenu.addAction('프로그램 업데이트',lambda:self.check_update(False))
         helpmenu=self.menuBar().addMenu('도움말(&H)'); helpmenu.addAction('GitHub Releases',lambda:webbrowser.open('https://github.com/'+engine.REPO+'/releases')); helpmenu.addAction('정보 및 단축키',self.help)
-        for seq,fn in [('Ctrl+L',self.focus_url),('Ctrl+Return',self.add),('F5',self.start),('Ctrl+O',self.open_folder),('Ctrl+,',self.settings),('Ctrl+E',self.edit_media),('Ctrl+T',lambda:self.dark.toggle()),('F1',self.help)]:
+        for seq,fn in [('Ctrl+L',self.focus_url),('Ctrl+Return',self.add),('F5',self.start),('Ctrl+O',self.open_folder),('Ctrl+,',self.settings),('Ctrl+E',lambda:self.edit_media()),('Ctrl+J',self.edit_subtitles),('Ctrl+T',lambda:self.dark.toggle()),('F1',self.help)]:
             shortcut=QShortcut(QKeySequence(seq),self); shortcut.activated.connect(fn); self.shortcuts.append(shortcut)
         shortcut=QShortcut(QKeySequence('Delete'),self.table); shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut); shortcut.activated.connect(self.remove); self.shortcuts.append(shortcut)
         self.dark.toggled.connect(self.apply_theme); self.dark.toggled.connect(self.persist_preferences); self.kind.currentTextChanged.connect(self.format_changed); self.quality.currentTextChanged.connect(self.update_meta_label); self.url.textChanged.connect(self.invalidate_preview); self.url.returnPressed.connect(self.preview)
@@ -174,7 +181,7 @@ class Window(QMainWindow):
     def focus_url(self):
         if not self.busy:self.url.setFocus();self.url.selectAll()
     def help(self):
-        QMessageBox.information(self,'Connector / MONO','Ctrl+L URL · Enter 영상 정보 · Ctrl+Enter 대기열 추가\nF5 다운로드 · Ctrl+O 폴더 · Ctrl+E 편집 · Ctrl+, 설정 · Ctrl+T 테마\nDelete 선택 행 삭제 · F1 도움말\n다운로드 권한이 있는 영상에만 사용하세요.')
+        QMessageBox.information(self,'Connector / MONO','Ctrl+L URL · Enter 영상 정보 · Ctrl+Enter 대기열 추가\nF5 다운로드 · Ctrl+O 폴더 · Ctrl+E 편집 · Ctrl+J 자막 · Ctrl+, 설정 · Ctrl+T 테마\nDelete 선택 행 삭제 · F1 도움말\n다운로드 권한이 있는 영상에만 사용하세요.')
     def toggle_log(self):
         self.log.setVisible(self.log.isHidden());self.persist_preferences()
     def refresh_tools(self):
@@ -301,7 +308,10 @@ class Window(QMainWindow):
     def clear_completed(self):
         if self.busy:return
         self.jobs=[x for x in self.jobs if x[2]!='완료'];self.redraw()
-    def edit_media(self,quick=False):
+    def edit_subtitles(self):
+        self.edit_media(subtitles=True)
+
+    def edit_media(self,quick=False,subtitles=False):
         if self.busy or self.editor_open or self.update_prompt:return
         ffdir=engine.ffmpeg_dir()
         if not ffdir:
@@ -316,7 +326,7 @@ class Window(QMainWindow):
             except (OSError,ValueError):pass
         self.editor_open=True
         try:
-            dlg=(EditorDialog if quick else StudioDialog)(self,ffdir,source,self.folder.text())
+            dlg=(SubtitleDialog if subtitles else EditorDialog if quick else StudioDialog)(self,ffdir,source,self.folder.text())
             accepted=dlg.exec()==QDialog.DialogCode.Accepted
             data=dlg.result_data
         finally:self.editor_open=False
@@ -324,7 +334,10 @@ class Window(QMainWindow):
         def work():
             dest=data['destination'];dest.parent.mkdir(parents=True,exist_ok=True)
             with tempfile.TemporaryDirectory(prefix='.connector-edit-',dir=dest.parent) as tmp:
-                if 'clips' in data:
+                if 'subtitle' in data:
+                    temp=Path(tmp)/('subtitled.'+data['fmt']);(Path(tmp)/'captions.ass').write_text(data['subtitle'],encoding='utf-8')
+                    cmd=subtitle_model.export_command(ffdir,data['source'],temp,data['mode']);duration=data['info']['duration'];original=data['source']
+                elif 'clips' in data:
                     temp=Path(tmp)/'sequence.mp4'
                     cmd=studio_model.render_command(ffdir,data['clips'],temp,data['resolution'],data['fps'],data['quality'])
                     duration=studio_model.duration(data['clips'])
@@ -334,7 +347,7 @@ class Window(QMainWindow):
                     cmd=media_edit.export_command(ffdir,data['source'],temp,data['start'],data['end'],data['info'],data['fmt'],data['fast'])
                     duration=data['end']-data['start'];original=data['source']
                 self.emit('log','미디어 편집: '+str(original))
-                with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS) as p:
+                with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS,cwd=tmp) as p:
                     with self.proc_lock:self.active_procs.add(p)
                     try:
                         if self.cancel.is_set():self.kill(p)

@@ -68,3 +68,6 @@ YouTube는 yt-dlp 단일 작업에서 선택된 영상/음원 다운로드와 FF
 
 ### 4.0.0 release build correction
 Pin PySide6 6.8.3 to avoid unbounded Qt dependency changes. Explicitly release test widgets, timers and Qt application; verify Studio workspace creation before packaging. The prior CI printed 40 passing tests but exited with code 1. No tests are skipped or ignored.
+
+## 4.1.0 Connector Workspace
+상단 Extract / Studio / Subtitle 메뉴로 작업 공간을 분리합니다. Subtitle은 독립 대화창으로 열리며 기존 완료 영상을 선택하거나 로컬 파일을 불러옵니다. UTF-8/UTF-16 자막 불러오기, Unicode 텍스트와 시작·종료 싱크 직접 편집, SRT/ASS/VTT 저장, 설치 글꼴·크기·색·외곽선·위치 설정, MP4 자막 합성 및 MKV 선택형 ASS 자막을 지원합니다. ASS 가져오기는 텍스트/시간 중심이며 개별 스타일은 보존하지 않습니다. 미리보기는 영상 아래 활성 자막 텍스트를 표시하고 실제 합성은 FFmpeg libass로 수행합니다. 음성 인식 및 자동 번역은 포함하지 않습니다. 원본과 기존 파일은 덮어쓰지 않습니다.

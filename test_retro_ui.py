@@ -39,6 +39,9 @@ class RetroUITests(unittest.TestCase):
                 w=Window()
                 try:
                     self.assertEqual(w.windowTitle(),'Connector')
+                    self.assertIn('Extract',w.extract_nav.text())
+                    self.assertIn('Studio',w.studio_nav.text())
+                    self.assertIn('Subtitle',w.subtitle_nav.text())
                     w.url.setText('https://youtu.be/one')
                     w.add()
                     w.url.setText('https://chzzk.naver.com/video/123')
@@ -96,3 +99,15 @@ class RetroUITests(unittest.TestCase):
                 self.assertEqual(dialog.fps.currentText(),'30')
             finally:
                 dialog.player.stop();dialog.player.setSource(QUrl());dialog.reject();self.dispose(dialog)
+
+    def test_subtitle_workspace(self):
+        from subtitle_ui import SubtitleDialog
+        with tempfile.TemporaryDirectory() as d:
+            dialog=SubtitleDialog(None,d)
+            try:
+                self.assertFalse(dialog.export.isEnabled())
+                dialog.add()
+                dialog.table.item(0,2).setText('日本語 / 한국어')
+                self.assertEqual(dialog.rows()[0]['text'],'日本語 / 한국어')
+            finally:
+                dialog.dirty=False;dialog.reject();self.dispose(dialog)
