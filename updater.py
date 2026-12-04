@@ -71,7 +71,7 @@ try {
     } catch { Write-Log ("Rollback failed: " + $_.Exception.Message) }
     try {
         Add-Type -AssemblyName System.Windows.Forms
-        [System.Windows.Forms.MessageBox]::Show("Update failed. Check the update log: " + $log, "YouTube Downloader", 'OK', 'Error') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show("Update failed. Check the update log: " + $log, "Downloader", 'OK', 'Error') | Out-Null
     } catch {}
     exit 1
 }

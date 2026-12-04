@@ -80,17 +80,18 @@ class Window(QMainWindow):
         try: self.cfg=json.loads(engine.CONFIG.read_text(encoding='utf-8'))
         except (OSError,ValueError): self.cfg={}
         if not isinstance(self.cfg,dict): self.cfg={}
-        self.setWindowTitle('YouTube Downloader | Retro Modern'); self.setWindowIcon(app_icon()); self.resize(1040,780); self.setMinimumSize(820,660)
+        self.setWindowTitle('Downloader | Retro Modern'); self.setWindowIcon(app_icon()); self.resize(1040,780); self.setMinimumSize(820,660)
         self.actions=[]
         central=QWidget(); self.setCentralWidget(central); outer=QVBoxLayout(central); outer.setContentsMargins(14,9,14,0); outer.setSpacing(8)
         banner=QFrame(objectName='banner'); h=QHBoxLayout(banner); h.setContentsMargins(15,10,15,10)
         icon=QLabel(); icon.setPixmap(self.windowIcon().pixmap(44,44)); h.addWidget(icon)
         brand=QVBoxLayout(); brand.setSpacing(2)
-        brand.addWidget(QLabel('YouTube Downloader',objectName='brand')); brand.addWidget(QLabel('R E T R O   M O D E R N   /   MEDIA UTILITY',objectName='subtitle')); h.addLayout(brand,1)
+        brand.addWidget(QLabel('Downloader',objectName='brand')); brand.addWidget(QLabel('R E T R O   M O D E R N   /   MULTI-PLATFORM',objectName='subtitle')); h.addLayout(brand,1)
         h.addWidget(QLabel('v'+engine.VERSION+'\nWINDOWS EDITION',objectName='version',alignment=Qt.AlignmentFlag.AlignRight)); outer.addWidget(banner)
         top=QHBoxLayout(); top.setSpacing(12); outer.addLayout(top)
         form=QGroupBox('01  /  다운로드 설정'); g=QGridLayout(form); g.setHorizontalSpacing(8); g.setVerticalSpacing(8); g.setColumnStretch(1,1)
-        self.url=QLineEdit(); self.url.setPlaceholderText('https://www.youtube.com/watch?v=...'); self.url.setClearButtonEnabled(True)
+        self.url=QLineEdit(); self.url.setPlaceholderText('YouTube / 치지직 / SOOP / 기타 영상 URL'); self.url.setClearButtonEnabled(True)
+        self.platform=QLabel('플랫폼: —',objectName='muted'); g.addWidget(self.platform,6,0,1,4)
         g.addWidget(QLabel('영상 URL'),0,0); g.addWidget(self.url,0,1,1,2); g.addWidget(self.button('붙여넣기',self.paste),0,3)
         self.kind=QComboBox(); self.kind.addItems(['MP4','MP3','M4A','WAV']); self.kind.setCurrentText(self.cfg.get('kind','MP4'))
         self.quality=QComboBox(); self.quality.addItems(['최고 화질','2160p','1440p','1080p','720p','480p','360p']); self.quality.setCurrentText(self.cfg.get('quality','1080p'))
@@ -122,7 +123,7 @@ class Window(QMainWindow):
         status=QFrame(objectName='status'); sl=QHBoxLayout(status); sl.setContentsMargins(8,6,8,6); self.status=QLabel('●  준비 완료'); sl.addWidget(self.status,1); self.tools=QLabel(); sl.addWidget(self.tools); self.auto=QCheckBox('자동 업데이트 확인'); self.auto.setChecked(bool(self.cfg.get('auto',True))); sl.addWidget(self.auto); self.dark=QCheckBox('다크 모드'); self.dark.setChecked(bool(self.cfg.get('retro_dark',False))); sl.addWidget(self.dark); outer.addWidget(status)
         filemenu=self.menuBar().addMenu('파일(&F)'); filemenu.addAction('저장 폴더 열기',self.open_folder); filemenu.addAction('종료',self.close)
         toolmenu=self.menuBar().addMenu('도구(&T)'); toolmenu.addAction('필수 도구 설치',self.install_tools); toolmenu.addAction('엔진 업데이트',self.update_engine); toolmenu.addAction('프로그램 업데이트',lambda:self.check_update(False))
-        helpmenu=self.menuBar().addMenu('도움말(&H)'); helpmenu.addAction('GitHub Releases',lambda:webbrowser.open('https://github.com/'+engine.REPO+'/releases')); helpmenu.addAction('정보',lambda:QMessageBox.information(self,'Retro Modern','YouTube Downloader '+engine.VERSION+'\nRetro Modern / Qt\n다운로드 권한이 있는 콘텐츠에만 사용하세요.'))
+        helpmenu=self.menuBar().addMenu('도움말(&H)'); helpmenu.addAction('GitHub Releases',lambda:webbrowser.open('https://github.com/'+engine.REPO+'/releases')); helpmenu.addAction('정보',lambda:QMessageBox.information(self,'Retro Modern','Downloader '+engine.VERSION+'\nRetro Modern / Qt\n다운로드 권한이 있는 콘텐츠에만 사용하세요.'))
         self.dark.toggled.connect(self.apply_theme); self.kind.currentTextChanged.connect(self.format_changed); self.quality.currentTextChanged.connect(self.invalidate_preview); self.url.textChanged.connect(self.invalidate_preview); self.url.returnPressed.connect(self.preview)
         self.apply_theme(); self.format_changed(); self.refresh_tools()
         self.poll_timer=QTimer(self); self.poll_timer.timeout.connect(self.poll); self.poll_timer.start(80)
@@ -137,7 +138,7 @@ class Window(QMainWindow):
     def refresh_tools(self):
         ok=all(engine.tool_path(x) for x in ('ffmpeg','ffprobe','deno')); self.tools.setText('FFmpeg / Deno: '+('READY' if ok else '설치 필요'))
     def invalidate_preview(self,*_):
-        self.preview_key=None; self.title.setText('영상 정보 확인 대기'); self.info.setText('재생시간 —  |  용량 —'); self.thumb.setPixmap(QPixmap()); self.thumb.setText('NO SIGNAL')
+        self.preview_key=None; self.platform.setText('플랫폼: '+engine.platform_for(self.url.text().strip())); self.title.setText('영상 정보 확인 대기'); self.info.setText('재생시간 —  |  용량 —'); self.thumb.setPixmap(QPixmap()); self.thumb.setText('NO SIGNAL')
     def format_changed(self,*_):
         self.quality.setEnabled(self.kind.currentText()=='MP4' and not self.busy); self.invalidate_preview()
     def preset(self,k,q): self.kind.setCurrentText(k); self.quality.setCurrentText(q)
@@ -153,7 +154,7 @@ class Window(QMainWindow):
     def job(self,quiet=False):
         u=self.url.text().strip(); d=self.folder.text().strip()
         if not engine.valid_url(u) or not d:
-            if not quiet: QMessageBox.warning(self,'입력 확인','유효한 유튜브 주소와 저장 폴더를 입력하세요.')
+            if not quiet: QMessageBox.warning(self,'입력 확인','유효한 HTTP(S) 영상 주소와 저장 폴더를 입력하세요.')
             return None
         return (u,self.quality.currentText(),self.kind.currentText(),d)
     def emit(self,k,v): self.events.put((k,v))
@@ -176,15 +177,15 @@ class Window(QMainWindow):
         if self.preview_key==j[:3]:return
         self.title.setText('영상 정보를 불러오는 중…')
         def work():
-            engine.engine_ready(); cmd=engine.base_command()+engine.format_args(j[1],j[2])+['--skip-download','--dump-single-json','--',j[0]]
+            engine.engine_ready(); cmd=engine.base_command()+engine.format_args(j[1],j[2])+['--skip-download','--dump-single-json','--',engine.normalize_url(j[0])]
             r=subprocess.run(cmd,capture_output=True,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS,timeout=90)
             if r.returncode: raise RuntimeError(r.stderr)
-            x=json.loads(r.stdout); secs=int(x.get('duration') or 0); data=b''
+            x=json.loads(r.stdout); duration=engine.duration_label(x); data=b''
             if (x.get('thumbnail') or '').startswith('https://'):
                 try:
                     with engine.request(x['thumbnail']) as f:data=f.read(4*1024*1024)
                 except Exception:pass
-            self.emit('preview',(j[:3],x.get('title',''),f'{secs//60}:{secs%60:02d}  |  {engine.estimated_size(x)}'+(' (변환 전)' if j[2]!='MP4' else ''),data))
+            self.emit('preview',(j[:3],x.get('title',''),f'{engine.platform_for(j[0])}  |  {duration}  |  {engine.estimated_size(x)}'+(' (변환 전)' if j[2]!='MP4' else ''),data))
         self.launch('영상 정보 확인 중',work)
     def add(self):
         if self.busy:return
@@ -195,7 +196,7 @@ class Window(QMainWindow):
     def redraw(self):
         self.table.setRowCount(len(self.jobs))
         for i,(j,title,status) in enumerate(self.jobs):
-            for col,v in enumerate((title,j[2],j[1] if j[2]=='MP4' else '—',status)):
+            for col,v in enumerate(('['+engine.platform_for(j[0])+'] '+title,j[2],j[1] if j[2]=='MP4' else '—',status)):
                 item=QTableWidgetItem(v);item.setToolTip(j[0] if col==0 else v);self.table.setItem(i,col,item)
         self.count.setText(f'{len(self.jobs)}개 항목')
     def move(self,delta):
@@ -220,7 +221,7 @@ class Window(QMainWindow):
                 self.emit('row',(i,'다운로드 중'));self.emit('progress',0);self.emit('log',u)
                 try:
                     Path(d).mkdir(parents=True,exist_ok=True)
-                    cmd=engine.base_command()+engine.format_args(q,k)+['--newline','--progress','--windows-filenames','-P',d,'-o','%(title).180B [%(id)s].%(ext)s','--',u]
+                    cmd=engine.base_command()+engine.format_args(q,k)+['--newline','--progress','--windows-filenames','-P',d,'-o','%(title).160B [%(extractor_key)s-%(id)s].%(ext)s','--',engine.normalize_url(u)]
                     with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS) as p:
                         self.proc=p
                         if self.cancel.is_set():self.kill(p)
@@ -272,7 +273,7 @@ class Window(QMainWindow):
         if not getattr(sys,'frozen',False):webbrowser.open('https://github.com/'+engine.REPO+'/releases');return
         if QMessageBox.question(self,'업데이트',f"{r['tag_name']} 버전으로 업데이트하고 재실행할까요?")!=QMessageBox.StandardButton.Yes:return
         def work():
-            target=Path(sys.executable);new=target.with_name(target.name+'.new');engine.verified_download(r,engine.REPO,'YouTubeDownloader.exe','SHA256SUMS.txt',new);self.emit('replace',(str(target),str(new)))
+            target=Path(sys.executable);new=target.with_name(target.name+'.new');engine.verified_download(r,engine.REPO,engine.release_asset_name(r),'SHA256SUMS.txt',new);self.emit('replace',(str(target),str(new)))
         self.launch('업데이트 다운로드 중',work)
     def replace(self,paths):
         old,new=paths
@@ -319,7 +320,7 @@ class Window(QMainWindow):
         event.accept()
 
 def run():
-    app=QApplication(sys.argv);app.setStyle('Fusion');app.setFont(QFont('Segoe UI',10))
+    app=QApplication(sys.argv);app.setApplicationName('Downloader');app.setStyle('Fusion');app.setFont(QFont('Segoe UI',10))
     win=Window();win.show()
     if '--smoke-test' in sys.argv:
         win.allow_close=True

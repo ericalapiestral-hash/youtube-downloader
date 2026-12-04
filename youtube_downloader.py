@@ -1,28 +1,83 @@
-"""Windows YouTube downloader. Use only for authorized media."""
-import hashlib, io, json, os, queue, re, shutil, subprocess, sys, threading, urllib.request, webbrowser
+"""Windows multi-platform media downloader. Use only for authorized media."""
+import ipaddress, hashlib, io, json, os, queue, re, shutil, subprocess, sys, threading, urllib.request, webbrowser
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
-VERSION = '2.1.1'
+VERSION = '3.0.0'
 REPO = 'ericalapiestral-hash/youtube-downloader'
 HOME = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'YouTubeDownloader'
 ENGINE = HOME / 'yt-dlp.exe'
 CONFIG = HOME / 'settings.json'
 FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
+PLATFORMS = (
+    ('YouTube', ('youtube.com','youtu.be')),
+    ('치지직', ('chzzk.naver.com',)),
+    ('SOOP', ('sooplive.com','sooplive.co.kr','afreecatv.com')),
+    ('Twitch', ('twitch.tv',)),
+    ('Kick', ('kick.com',)),
+    ('TikTok', ('tiktok.com',)),
+    ('Instagram', ('instagram.com',)),
+    ('X', ('x.com','twitter.com')),
+    ('Vimeo', ('vimeo.com',)),
+    ('네이버 TV', ('tv.naver.com',)),
+    ('Bilibili', ('bilibili.com','bilibili.tv','b23.tv')),
+    ('Dailymotion', ('dailymotion.com','dai.ly')),
+    ('Facebook', ('facebook.com','fb.watch')),
+)
+
 def valid_url(s):
     try:
-        u = urlparse(s)
-        return u.scheme in ('http', 'https') and u.hostname in {'youtube.com','www.youtube.com','m.youtube.com','music.youtube.com','youtu.be'} and not u.username and not u.password
-    except ValueError:
+        if not s or any(ch.isspace() or ord(ch)<32 for ch in s):
+            return False
+        u=urlparse(s)
+        host=u.hostname
+        if u.scheme not in ('http','https') or not host or u.username is not None or u.password is not None:
+            return False
+        # Validate explicit ports as well as hostname.
+        _=u.port
+        try:
+            return ipaddress.ip_address(host).is_global
+        except ValueError:
+            host=host.rstrip('.').encode('idna').decode('ascii').lower()
+            return ('.' in host and not host.endswith(('.localhost','.local','.internal')) and
+                    all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',part) for part in host.split('.')) and
+                    not host.rsplit('.',1)[-1].isdigit())
+    except (ValueError,UnicodeError):
         return False
+
+def platform_for(s):
+    if not valid_url(s):
+        return '—'
+    host=urlparse(s).hostname.lower().rstrip('.')
+    for name,domains in PLATFORMS:
+        if any(host==d or host.endswith('.'+d) for d in domains):
+            return name
+    return '기타 사이트'
+
+def normalize_url(s):
+    # The current official SOOP extractor uses the .com VOD hostname.
+    if not valid_url(s):
+        raise ValueError('유효한 HTTP(S) 영상 주소가 아닙니다.')
+    u=urlparse(s)
+    if u.hostname in ('vod.sooplive.co.kr','vod.afreecatv.com') and re.fullmatch(r'/(?:player|PLAYER/STATION)/\d+/?(?:catchstory/?)?',u.path):
+        return urlunparse(u._replace(scheme='https',netloc='vod.sooplive.com'))
+    return s
+
+def release_asset_name(rel):
+    names={a.get('name') for a in rel.get('assets',[])}
+    if 'Downloader.exe' in names:
+        return 'Downloader.exe'
+    if 'YouTubeDownloader.exe' in names:
+        return 'YouTubeDownloader.exe'
+    raise ValueError('다운로드할 업데이트 파일이 없습니다.')
 
 def version(s):
     m = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', s)
     return tuple(map(int,m.groups())) if m else None
 
 def request(url):
-    return urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'YouTubeDownloader/'+VERSION,'Accept':'application/vnd.github+json' if 'api.github.com' in url else '*/*'}),timeout=30)
+    return urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Downloader/'+VERSION,'Accept':'application/vnd.github+json' if 'api.github.com' in url else '*/*'}),timeout=30)
 
 def release(repo):
     with request('https://api.github.com/repos/'+repo+'/releases/latest') as r:
@@ -73,7 +128,10 @@ def format_args(q, kind):
     if kind != 'MP4':
         return ['-f','ba/b','-x','--audio-format',kind.lower(),'--audio-quality','0']
     cap='' if q=='최고 화질' else '[height<='+q.rstrip('p')+']'
-    return ['-f',f'bv[ext=mp4]{cap}+ba[ext=m4a]/b[ext=mp4]{cap}/bv{cap}+ba/b{cap}','--merge-output-format','mp4','--remux-video','mp4']
+    unknown='' if q=='최고 화질' else '[height<=?'+q.rstrip('p')+']'
+    # Support both separate audio/video and already muxed HLS or direct VOD.
+    return ['-f',f'bv*{cap}+ba/b{cap}/bv*{unknown}+ba/b{unknown}',
+            '--merge-output-format','mp4','--remux-video','mp4']
 
 def tool_path(name):
     return shutil.which(name) or shutil.which(name+'.exe')
@@ -82,13 +140,29 @@ def base_command():
     deno=tool_path('deno')
     if not deno or not tool_path('ffmpeg') or not tool_path('ffprobe'):
         raise RuntimeError('FFmpeg, FFprobe, Deno를 설치하고 프로그램을 다시 시작하세요.')
-    return [str(ENGINE),'--ignore-config','--no-playlist','--no-colors','--js-runtimes','deno:'+deno]
+    return [str(ENGINE),'--ignore-config','--no-playlist','--no-colors','--concat-playlist','multi_video','--retries','10','--fragment-retries','10','--abort-on-unavailable-fragments','--js-runtimes','deno:'+deno]
+
+def size_bytes(info):
+    entries=info.get('entries')
+    if entries:
+        sizes=[size_bytes(x) if isinstance(x,dict) else None for x in entries]
+    else:
+        fs=info.get('requested_formats') or [info]
+        sizes=[x.get('filesize') or x.get('filesize_approx') for x in fs]
+    return sum(sizes) if sizes and all(isinstance(x,(int,float)) for x in sizes) else None
 
 def estimated_size(info):
-    fs=info.get('requested_formats') or [info]
-    sizes=[x.get('filesize') or x.get('filesize_approx') for x in fs]
-    if all(isinstance(x,(int,float)) for x in sizes): return f'{sum(sizes)/1048576:.1f} MiB (예상)'
-    return '알 수 없음'
+    size=size_bytes(info)
+    return f'{size/1048576:.1f} MiB (예상)' if size is not None else '알 수 없음'
+
+def duration_label(info):
+    secs=info.get('duration')
+    if secs is None and info.get('entries'):
+        values=[x.get('duration') if isinstance(x,dict) else None for x in info['entries']]
+        if all(isinstance(x,(int,float)) for x in values): secs=sum(values)
+    if not isinstance(secs,(int,float)): return '—'
+    secs=int(secs)
+    return f'{secs//3600}:{secs//60%60:02d}:{secs%60:02d}' if secs>=3600 else f'{secs//60}:{secs%60:02d}'
 
 
 def main():
