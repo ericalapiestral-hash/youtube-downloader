@@ -29,3 +29,6 @@ Python 3.12에서 `python -m pip install -r requirements.txt`, `python youtube_d
 
 ## 3.1.1 구성 요소 인식 수정
 WinGet 설치 경로, 레지스트리 PATH, FFmpeg/FFprobe 쌍을 확인합니다. 이미 설치된 도구는 건너뛰고 WinGet의 업데이트 없음 응답은 별도 처리하며 다음 도구를 계속 설치합니다. Deno 없이도 치지직 등 영상 다운로드를 시도할 수 있습니다. FFmpeg 경로는 yt-dlp에 직접 전달됩니다. 메타데이터 조회는 FFmpeg 없이도 시도합니다. 사용자 지정 설치 경로는 Windows PATH에 등록해야 할 수 있습니다.
+
+## 3.2.0 Update System Overhaul
+앱 업데이트 확인은 다운로드 작업과 독립적으로 진행하며 설치는 작업 종료 후 사용자 동의를 받습니다. API 실패 시 정식 릴리스 매니페스트로 재확인합니다. 다운로드 재시도, 취소, 크기 및 SHA-256 검증, 도우미 준비 확인, EXE 교체 및 재실행 확인, 실패 시 이전 EXE 복구를 적용합니다. 엔진 자동 업데이트는 첫 사용 시 한 번 시도하며 실패해도 기존 엔진을 사용할 수 있습니다. 로그: `%LOCALAPPDATA%\YouTubeDownloader\update.log`. Windows CI는 패키지 시작 및 실제 파일 교체/롤백을 검사합니다. 구버전의 자동 업데이트 자체가 실패한다면 최신 Downloader.exe를 수동으로 받아야 합니다.

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 import youtube_downloader as engine
 import updater
+import update_service
 
 from retro_theme import stylesheet, platform_icon
 
@@ -37,7 +38,7 @@ def app_icon():
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.events=queue.Queue(); self.busy=False; self.cancel=threading.Event(); self.proc=None; self.jobs=[]; self.preview_key=None; self.allow_close=False; self.metadata=None; self.job_progress={}; self.completed_files={}; self.shortcuts=[]; self.tools_dialog=None
+        self.events=queue.Queue(); self.busy=False; self.cancel=threading.Event(); self.proc=None; self.jobs=[]; self.preview_key=None; self.allow_close=False; self.metadata=None; self.job_progress={}; self.completed_files={}; self.shortcuts=[]; self.tools_dialog=None; self.checking_update=False; self.pending_update=None; self.update_prompt=False; self.engine_checked=False
         try: self.cfg=json.loads(engine.CONFIG.read_text(encoding='utf-8'))
         except (OSError,ValueError): self.cfg={}
         if not isinstance(self.cfg,dict): self.cfg={}
@@ -102,12 +103,12 @@ class Window(QMainWindow):
         outer.addWidget(work,1)
         footer=QHBoxLayout(); footer.setSpacing(8); self.start_btn=self.button('▶ 다운로드 시작',self.start); self.start_btn.setObjectName('primary'); self.start_btn.setMinimumHeight(40); footer.addWidget(self.start_btn,2)
         self.stop_btn=self.button('■ 취소',self.stop,False); self.stop_btn.setEnabled(False); self.stop_btn.setMinimumHeight(40); footer.addWidget(self.stop_btn)
-        footer.addStretch(); footer.addWidget(self.button('로그 보기',self.toggle_log,False)); footer.addWidget(self.button('도구 관리',self.settings,False)); footer.addWidget(self.button('앱 업데이트',lambda:self.check_update(False))); outer.addLayout(footer)
+        footer.addStretch(); footer.addWidget(self.button('로그 보기',self.toggle_log,False)); footer.addWidget(self.button('도구 관리',self.settings,False)); footer.addWidget(self.button('앱 업데이트',lambda:self.check_update(False),False)); outer.addLayout(footer)
         status=QFrame(objectName='status'); sl=QHBoxLayout(status); sl.setContentsMargins(16,8,16,8); sl.setSpacing(16)
         self.status=QLabel('●  준비 완료'); sl.addWidget(self.status,1); self.tools=QLabel(); sl.addWidget(self.tools)
-        self.auto=QCheckBox('자동 업데이트'); self.auto.setChecked(bool(self.cfg.get('auto',True))); sl.addWidget(self.auto)
+        self.auto=QCheckBox('자동 업데이트'); self.auto.setChecked(bool(self.cfg.get('auto',True))); self.auto_enabled=self.auto.isChecked(); sl.addWidget(self.auto)
         self.dark=QCheckBox('다크 모드'); self.dark.setChecked(bool(self.cfg.get('retro_dark',True))); sl.addWidget(self.dark); root.addWidget(status)
-        self.auto.toggled.connect(self.persist_preferences)
+        self.auto.toggled.connect(self.set_auto_enabled); self.auto.toggled.connect(self.persist_preferences)
         filemenu=self.menuBar().addMenu('파일(&F)'); filemenu.addAction('저장 폴더 열기',self.open_folder); filemenu.addAction('종료',self.close)
         viewmenu=self.menuBar().addMenu('보기(&V)'); viewmenu.addAction('테마 전환',lambda:self.dark.toggle()); viewmenu.addAction('로그 보기',self.toggle_log)
         toolmenu=self.menuBar().addMenu('도구(&T)'); toolmenu.addAction('도구 및 설정 관리',self.settings); toolmenu.addAction('필수 도구 설치',self.install_tools); toolmenu.addAction('엔진 업데이트',self.update_engine); toolmenu.addAction('프로그램 업데이트',lambda:self.check_update(False))
@@ -119,7 +120,7 @@ class Window(QMainWindow):
         self.apply_theme(); self.format_changed(); self.refresh_tools()
         self.poll_timer=QTimer(self); self.poll_timer.timeout.connect(self.poll); self.poll_timer.start(80)
         self.preview_timer=QTimer(self); self.preview_timer.setSingleShot(True); self.preview_timer.timeout.connect(self.auto_preview); self.url.textChanged.connect(lambda:self.preview_timer.start(750))
-        if self.auto.isChecked() and '--smoke-test' not in sys.argv: QTimer.singleShot(600,self.auto_check)
+        if self.auto.isChecked() and '--smoke-test' not in sys.argv and os.environ.pop('YTD_UPDATE_SKIP',None)!='1': QTimer.singleShot(600,self.auto_check)
 
     def button(self,label,fn,lock=True):
         b=QPushButton(label); b.setMinimumHeight(32); b.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Fixed); b.clicked.connect(fn)
@@ -132,6 +133,7 @@ class Window(QMainWindow):
             # Keep all controls reachable even on a small logical desktop at high DPI.
             from PySide6.QtWidgets import QBoxLayout
             self.top_layout.setDirection(QBoxLayout.Direction.TopToBottom if self.width()<980 else QBoxLayout.Direction.LeftToRight)
+    def set_auto_enabled(self,value):self.auto_enabled=value
     def persist_preferences(self,*_):
         try:self.save()
         except OSError:pass
@@ -196,7 +198,7 @@ class Window(QMainWindow):
         if self.busy or self.preview_key==j[0]:return
         self.title.setText('영상 정보를 불러오는 중…')
         def work():
-            engine.engine_ready(); cmd=engine.base_command(url=j[0],metadata=True)+['--skip-download','--dump-single-json','--',engine.normalize_url(j[0])]
+            self.ensure_engine(); cmd=engine.base_command(url=j[0],metadata=True)+['--skip-download','--dump-single-json','--',engine.normalize_url(j[0])]
             r=subprocess.run(cmd,capture_output=True,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS,timeout=90)
             if r.returncode: raise RuntimeError(r.stderr)
             x=json.loads(r.stdout); duration=engine.duration_label(x); data=b''
@@ -264,7 +266,7 @@ class Window(QMainWindow):
     def download(self,todo):
         retries=int(self.cfg.get('retries',10))
         def work():
-            engine.engine_ready(); failures=0
+            self.ensure_engine(); failures=0
             for i,(u,q,k,d) in todo:
                 if self.cancel.is_set():break
                 self.emit('row',(i,'다운로드 중'));self.emit('job_progress',(i,0));self.emit('progress',0);self.emit('log',u)
@@ -317,7 +319,7 @@ class Window(QMainWindow):
             labels['Downloader'].setText('v'+engine.VERSION)
         refresh(); timer=QTimer(dlg);timer.timeout.connect(refresh);timer.start(1000);dlg.finished.connect(timer.stop)
         def act(fn):
-            if self.busy:QMessageBox.information(dlg,'작업 중','현재 작업 종료 후 다시 시도하세요.');return
+            if self.busy and fn!=self.check_update:QMessageBox.information(dlg,'작업 중','현재 작업 종료 후 다시 시도하세요.');return
             dlg.accept();fn()
         for i,(label,fn) in enumerate([('엔진 설치 / 업데이트',self.update_engine),('필수 도구 설치',self.install_tools),('업데이트 확인',lambda:self.check_update(False))]):
             b=QPushButton(label);b.setMinimumHeight(32);b.clicked.connect(lambda checked=False,fn=fn:act(fn));g.addWidget(b,4+i,0,1,2)
@@ -370,34 +372,65 @@ class Window(QMainWindow):
             if failures:raise RuntimeError('경로 확인 필요: '+', '.join(failures))
             self.emit('log','필수 도구 확인 완료. 재시작 없이 다운로드를 다시 시도할 수 있습니다.')
         self.launch('필수 도구 설치 중',work)
-    def update_engine(self):self.launch('엔진 업데이트',lambda:self.emit('log',engine.engine_ready(True)))
-    def lookup_update(self,silent):
-        try:
-            r=engine.release(engine.REPO);v=engine.version(r['tag_name'])
-            if v and v>engine.version(engine.VERSION):self.emit('update',r)
-            elif not silent:self.emit('log','최신 버전입니다.')
-        except Exception as e:self.emit('log','프로그램 업데이트 확인 실패: '+str(e))
-    def auto_check(self):
+    def ensure_engine(self):
+        engine.engine_ready()
+        if not self.engine_checked:
+            self.engine_checked=True
+            if self.auto_enabled:
+                try:self.emit('log',engine.engine_ready(True))
+                except Exception as e:self.update_log('엔진 자동 업데이트 실패 (기존 엔진 사용): '+str(e))
+    def update_engine(self):
         def work():
-            try:self.emit('log',engine.engine_ready(True))
-            except Exception as e:self.emit('log','엔진: '+str(e))
-            self.lookup_update(True)
-        self.launch('자동 업데이트 확인 중',work)
-    def check_update(self,silent):self.launch('프로그램 업데이트 확인',lambda:self.lookup_update(silent))
-    def apply_update(self,r):
+            result=engine.engine_ready(True);self.engine_checked=True;self.update_log(result)
+        self.launch('엔진 업데이트',work)
+    def update_log(self,message):
+        updater.log_line(engine.HOME,message);self.emit('log',message)
+    def auto_check(self):self.check_update(True)
+    def check_update(self,silent=False):
+        if self.checking_update or self.update_prompt:
+            if not silent:QMessageBox.information(self,'업데이트','이미 업데이트를 확인 중입니다.')
+            return
+        if self.pending_update:
+            if not silent:self.emit('log','새 버전 확인 완료. 현재 작업이 끝나면 설치할 수 있습니다.')
+            return
+        self.checking_update=True
+        self.update_log('앱 업데이트 확인: v'+engine.VERSION)
+        def work():
+            try:
+                info=update_service.discover(self.update_log)
+                if engine.version(info['tag'])>engine.version(engine.VERSION):self.emit('update_found',info)
+                else:self.emit('update_current',silent)
+            except Exception as e:
+                self.update_log('업데이트 확인 실패: '+str(e));self.emit('update_error',(silent,str(e)))
+        threading.Thread(target=work,daemon=True).start()
+    def apply_update(self,info):
         if not getattr(sys,'frozen',False):webbrowser.open('https://github.com/'+engine.REPO+'/releases');return
-        if QMessageBox.question(self,'업데이트',f"{r['tag_name']} 버전으로 업데이트하고 재실행할까요?")!=QMessageBox.StandardButton.Yes:return
+        self.update_prompt=True
+        try:
+            answer=QMessageBox.question(self,'Downloader 업데이트',f"{info['tag']} 정식 버전이 있습니다.\n다운로드 크기: {info['size']/1048576:.1f} MiB\n검증 완료 후 프로그램을 교체하고 재실행할까요?")
+        finally:self.update_prompt=False
+        if answer!=QMessageBox.StandardButton.Yes:
+            self.update_log('업데이트 설치 보류');return
         def work():
-            target=Path(sys.executable);new=target.with_name(target.name+'.new');engine.verified_download(r,engine.REPO,engine.release_asset_name(r),'SHA256SUMS.txt',new);self.emit('replace',(str(target),str(new)))
-        self.launch('업데이트 다운로드 중',work)
+            target=Path(sys.executable)
+            try:
+                new,digest=update_service.stage(info,target,
+                    lambda n,t:self.emit('update_progress',(n,t)),self.update_log,self.cancel.is_set)
+                if self.cancel.is_set():new.unlink(missing_ok=True);return
+                self.update_log('업데이트 파일 검증 완료');self.emit('replace',(str(target),str(new),digest))
+            except update_service.Cancelled:self.update_log('업데이트 다운로드 취소')
+            except Exception as e:
+                self.update_log('업데이트 다운로드 실패: '+str(e));self.emit('update_install_error',str(e));raise
+        if not self.launch('업데이트 다운로드 중',work,True):self.pending_update=info
     def replace(self,paths):
-        old,new=paths
+        old,new,digest=paths
+        if self.cancel.is_set():Path(new).unlink(missing_ok=True);return False
         self.save()
-        updater.begin_update(old,new,engine.HOME)
+        updater.begin_update(old,new,engine.HOME,digest=digest)
         self.allow_close=True
         self.close()
+        return True
     def poll(self):
-        updates=[]
         for _ in range(150):
             try:k,v=self.events.get_nowait()
             except queue.Empty:break
@@ -421,14 +454,24 @@ class Window(QMainWindow):
             elif k=='done':
                 self.set_busy(False);self.status.setText('●  '+v);self.phase.setText(v);self.transfer.setText('속도 —  |  남은 시간 —');self.refresh_tools()
                 if v.startswith('실패') and self.preview_key is None and self.title.text()=='영상 정보를 불러오는 중…':self.title.setText('정보 확인 실패 — 로그 확인')
-            elif k=='update':updates.append(v)
+            elif k=='update_found':
+                self.checking_update=False;self.pending_update=v;self.log.appendPlainText('새 버전 발견: '+v['tag'])
+            elif k=='update_current':
+                self.checking_update=False;self.log.appendPlainText('앱 최신 버전: v'+engine.VERSION)
+                if not v:QMessageBox.information(self,'업데이트','현재 최신 버전입니다.')
+            elif k=='update_error':
+                self.checking_update=False;silent,message=v
+                if not silent:QMessageBox.warning(self,'업데이트 확인 실패',message+'\n다시 시도하거나 GitHub Releases를 이용하세요.')
+            elif k=='update_progress':
+                n,t=v;self.bar.setValue(int(n*100/t));self.transfer.setText(f'{n/1048576:.1f} / {t/1048576:.1f} MiB')
+            elif k=='update_install_error':QMessageBox.warning(self,'업데이트 다운로드 실패',v)
             elif k=='replace':
-                try:self.replace(v);return
+                try:
+                    if self.replace(v):return
                 except Exception as e:
-                    self.log.appendPlainText(str(e));self.set_busy(False);self.status.setText('●  업데이트 실패');QMessageBox.warning(self,'업데이트 실패',str(e))
-        for r in updates:
-            if self.busy:self.events.put(('update',r))
-            else:self.apply_update(r)
+                    Path(v[1]).unlink(missing_ok=True);self.update_log('업데이트 교체 실패: '+str(e));QMessageBox.warning(self,'업데이트 실패',str(e))
+        if self.pending_update and not self.busy and not self.update_prompt:
+            info=self.pending_update;self.pending_update=None;self.apply_update(info)
     def save(self):
         engine.HOME.mkdir(parents=True,exist_ok=True)
         engine.CONFIG.write_text(json.dumps(dict(folder=self.folder.text(),quality=self.quality.currentText(),kind=self.kind.currentText(),retro_dark=self.dark.isChecked(),auto=self.auto.isChecked(),retries=int(self.cfg.get('retries',10))),ensure_ascii=False),encoding='utf-8')

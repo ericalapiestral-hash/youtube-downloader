@@ -27,3 +27,31 @@ class UpdaterTests(unittest.TestCase):
         self.assertIn('$parentId=123',script)
         self.assertIn('Move-Retry $bak $old',script)
         self.assertIn('PYINSTALLER_RESET_ENVIRONMENT',script)
+
+    def test_manifest_and_checksum(self):
+        import update_service as u
+        h='a'*64
+        info=u.from_manifest(dict(schema=1,version='v3.2.0',name='Downloader.exe',size=100,sha256=h))
+        self.assertEqual(info['sha256'],h)
+        self.assertEqual(u.checksum_for((h+'  Downloader.exe\n').encode(),'Downloader.exe'),h)
+        with self.assertRaises(ValueError):u.validate(dict(info,url='https://example.com/Downloader.exe'))
+    def test_staging_verifies_and_preserves_current(self):
+        import io, hashlib
+        import update_service as u
+        data=b'new binary';h=hashlib.sha256(data).hexdigest()
+        info=u.from_manifest(dict(schema=1,version='v3.2.0',name='Downloader.exe',size=len(data),sha256=h))
+        with tempfile.TemporaryDirectory() as d:
+            old=Path(d)/'Downloader.exe';old.write_bytes(b'old binary')
+            with patch.object(u,'read_small',return_value=(h+'  Downloader.exe').encode()),patch.object(u,'open_url',return_value=io.BytesIO(data)):
+                new,actual=u.stage(info,old)
+            self.assertEqual(old.read_bytes(),b'old binary')
+            self.assertEqual(new.read_bytes(),data)
+            self.assertEqual(actual,h)
+    def test_cancel_does_not_replace_current(self):
+        import update_service as u
+        info=u.from_manifest(dict(schema=1,version='v3.2.0',name='Downloader.exe',size=10,sha256='a'*64))
+        with tempfile.TemporaryDirectory() as d:
+            old=Path(d)/'Downloader.exe';old.write_bytes(b'old')
+            with self.assertRaises(u.Cancelled):u.stage(info,old,cancel=lambda:True)
+            self.assertEqual(old.read_bytes(),b'old')
+            self.assertEqual(list(Path(d).iterdir()),[old])

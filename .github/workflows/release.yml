@@ -40,12 +40,16 @@ jobs:
           $p = Start-Process -FilePath (Resolve-Path dist/Downloader.exe) -ArgumentList '--smoke-test' -PassThru
           if (-not $p.WaitForExit(90000)) { Stop-Process -Id $p.Id -Force; throw 'Packaged app startup timed out' }
           if ($p.ExitCode -ne 0 -or -not (Test-Path $env:YTD_UPDATE_READY)) { throw "Packaged app failed to start: $($p.ExitCode)" }
+      - name: Test actual executable update and rollback
+        run: python test_update_integration.py dist/Downloader.exe
       - name: Generate checksum
         shell: pwsh
         run: |
           Copy-Item dist/Downloader.exe dist/YouTubeDownloader.exe
           $hash = (Get-FileHash dist/Downloader.exe -Algorithm SHA256).Hash.ToLower()
           Set-Content -Encoding ascii dist/SHA256SUMS.txt @("$hash  Downloader.exe", "$hash  YouTubeDownloader.exe")
+          $version = python -c "import youtube_downloader as a; print(a.VERSION)"
+          @{schema=1;version="v$version";name="Downloader.exe";size=(Get-Item dist/Downloader.exe).Length;sha256=$hash} | ConvertTo-Json -Compress | Set-Content -Encoding ascii dist/update-manifest.json
       - uses: actions/upload-artifact@v4
         with:
           name: Downloader-Windows
@@ -72,4 +76,4 @@ jobs:
             echo "Release already exists; leaving existing assets unchanged."
             exit 0
           fi
-          gh release create "$tag" dist/Downloader.exe dist/YouTubeDownloader.exe dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes --title "Downloader $tag"
+          gh release create "$tag" dist/Downloader.exe dist/YouTubeDownloader.exe dist/SHA256SUMS.txt dist/update-manifest.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes --title "Downloader $tag"
