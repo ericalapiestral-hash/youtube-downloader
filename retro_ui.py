@@ -466,7 +466,7 @@ class Window(QMainWindow):
         fragments=QComboBox()
         for label,count in [('안정 모드 · 1개',1),('균형 모드 · 4개',4),('고속 모드 · 8개',8),('고속 · 16개',16),('최대 · 32개',32)]:fragments.addItem(label,count)
         fragments.setCurrentIndex(fragments.findData(engine.fragment_count(self.cfg.get('fragments',32))))
-        f.addRow('다운로드 속도 모드',fragments)
+        f.addRow('최대 연결 수',fragments)
         mode=QComboBox()
         mode.addItem('Adaptive Turbo (자동)','adaptive')
         for n in (1,4,8,16,32):mode.addItem(f'고정 {n}개',str(n))
@@ -622,7 +622,7 @@ class Window(QMainWindow):
             info=self.pending_update;self.pending_update=None;self.apply_update(info)
     def save(self):
         engine.HOME.mkdir(parents=True,exist_ok=True)
-        engine.CONFIG.write_text(json.dumps(dict(folder=self.folder.text(),quality=self.quality.currentText(),kind=self.kind.currentText(),retro_dark=self.dark.isChecked(),auto=self.auto.isChecked(),retries=int(self.cfg.get('retries',10)),fragments=engine.fragment_count(self.cfg.get('fragments',8))),ensure_ascii=False),encoding='utf-8')
+        engine.CONFIG.write_text(json.dumps(dict(folder=self.folder.text(),quality=self.quality.currentText(),kind=self.kind.currentText(),retro_dark=self.dark.isChecked(),auto=self.auto.isChecked(),retries=int(self.cfg.get('retries',10)),fragments=engine.fragment_count(self.cfg.get('fragments',32)),turbo_mode=self.cfg.get('turbo_mode','adaptive'),line_mbps=int(self.cfg.get('line_mbps',500)),aria_auto=bool(self.cfg.get('aria_auto',True)),parallel_media=bool(self.cfg.get('parallel_media',True))),ensure_ascii=False),encoding='utf-8')
     def closeEvent(self,event):
         if self.busy and not self.allow_close:
             QMessageBox.information(self,'작업 중','작업이 끝난 뒤 종료하세요. 다운로드는 취소할 수 있습니다.');event.ignore();return
