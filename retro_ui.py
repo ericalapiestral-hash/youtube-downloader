@@ -45,6 +45,10 @@ class Window(QMainWindow):
         try: self.cfg=json.loads(engine.CONFIG.read_text(encoding='utf-8'))
         except (OSError,ValueError): self.cfg={}
         if not isinstance(self.cfg,dict): self.cfg={}
+        saved=self.cfg.get('speed_history',{})
+        if isinstance(saved,dict):
+            for host,item in list(saved.items())[-100:]:
+                if isinstance(host,str) and isinstance(item,dict) and isinstance(item.get('n'),int) and 1<=item['n']<=32 and isinstance(item.get('avg'),(int,float)) and 0<=item['avg']<=1e10:self.speed_history[host]=item
         self.setWindowTitle('Downloader | Retro Modern'); self.setWindowIcon(app_icon()); self.setMinimumSize(720,480); screen=QApplication.primaryScreen().availableGeometry(); self.resize(min(1120,screen.width()-24),min(900,screen.height()-72))
         self.actions=[]
         central=QWidget(); self.setCentralWidget(central)
@@ -360,7 +364,7 @@ class Window(QMainWindow):
 
     def download(self,todo):
         retries=min(10,max(0,int(self.cfg.get('retries',10))))
-        mode=self.cfg.get('turbo_mode','adaptive')
+        mode=self.cfg.get('turbo_mode','maximum')
         cap=engine.fragment_count(self.cfg.get('fragments',32))
         line_mbps=max(10,min(1000,int(self.cfg.get('line_mbps',500))))
         parallel=bool(self.cfg.get('parallel_media',True))
@@ -376,7 +380,7 @@ class Window(QMainWindow):
                 self.emit('log',f'가속 모드: {n}개 · HTTP { "Aria2c" if aria else "native" } · HLS/DASH native')
                 try:
                     Path(d).mkdir(parents=True,exist_ok=True)
-                    result=None
+                    result=None;slowed=False
                     if parallel and k=='MP4' and n>=4 and not engine.is_clip(u):
                         try:info=self.inspect_selection(u,q,k)
                         except (OSError,subprocess.TimeoutExpired):info=None
@@ -388,13 +392,17 @@ class Window(QMainWindow):
                         result=self.run_transfer(self.media_command(u,q,k,d,retries,n,aria),i,meter)
                     if result['rc'] and not result['throttle'] and not self.cancel.is_set():
                         # Resume at lower concurrency after transient errors; native fallback for external/parallel failures.
-                        n=turbo.lower(n)
+                        n=turbo.lower(n);slowed=True
                         self.emit('log',f'실패 — 연결 수 {n}개 및 네이티브 엔진으로 1회 재시도')
                         if not self.cancel.wait(5 if result['transient'] else 1):
                             result=self.run_transfer(self.media_command(u,q,k,d,retries,n,None),i,meter)
                     avg,peak=meter.summary()
                     previous=self.speed_history.get(host,{})
-                    self.speed_history[host]={'n':turbo.next_connections(n,avg,previous,bool(result['rc'] or result['throttle']),cap,line_mbps),'avg':avg}
+                    if not engine.is_clip(u) and not self.cancel.is_set():
+                        next_n=turbo.next_connections(n,avg,previous,bool(result['rc'] or result['throttle'] or slowed or result['transient']),cap,line_mbps,mode)
+                        self.speed_history[host]={'n':next_n,'avg':avg}
+                        self.emit('log',f'다음 작업 추천 연결: {next_n}개')
+                        self.emit('persist_speed',None)
                     self.emit('log',f'속도 표본 평균 {avg/1e6:.2f} MB/s · 최고 {peak/1e6:.2f} MB/s')
                     if self.cancel.is_set():self.emit('row',(i,'취소'))
                     elif result['rc']:
@@ -469,9 +477,10 @@ class Window(QMainWindow):
         fragments.setCurrentIndex(fragments.findData(engine.fragment_count(self.cfg.get('fragments',32))))
         f.addRow('최대 연결 수',fragments)
         mode=QComboBox()
+        mode.addItem('Maximum Throughput (최대 성능)','maximum')
         mode.addItem('Adaptive Turbo (자동)','adaptive')
         for n in (1,4,8,16,32):mode.addItem(f'고정 {n}개',str(n))
-        mode.setCurrentIndex(max(0,mode.findData(self.cfg.get('turbo_mode','adaptive'))));f.addRow('가속 제어',mode)
+        mode.setCurrentIndex(max(0,mode.findData(self.cfg.get('turbo_mode','maximum'))));f.addRow('가속 제어',mode)
         line=QSpinBox();line.setRange(10,1000);line.setSuffix(' Mbps');line.setValue(int(self.cfg.get('line_mbps',500)));f.addRow('회선 속도',line)
         aria=QCheckBox('Aria2c 자동 설치 (WinGet)');aria.setChecked(bool(self.cfg.get('aria_auto',True)));f.addRow(aria)
         parallel=QCheckBox('지원 영상·음원 동시 다운로드');parallel.setChecked(bool(self.cfg.get('parallel_media',True)));f.addRow(parallel)
@@ -490,7 +499,7 @@ class Window(QMainWindow):
         buttons=QHBoxLayout();buttons.addStretch();save=QPushButton('적용 및 닫기');save.setObjectName('primary');save.setMinimumHeight(32);close=QPushButton('닫기');close.setMinimumHeight(32);buttons.addWidget(save);buttons.addWidget(close);layout.addLayout(buttons)
         def apply():
             if self.busy:QMessageBox.information(dlg,'작업 중','현재 작업 종료 후 설정을 적용하세요.');return
-            self.folder.setText(folder.text());self.cfg['retries']=retry.value();self.cfg['fragments']=fragments.currentData();self.cfg['turbo_mode']=mode.currentData();self.cfg['line_mbps']=line.value();self.cfg['aria_auto']=aria.isChecked();self.cfg['parallel_media']=parallel.isChecked()
+            self.folder.setText(folder.text());self.cfg['retries']=retry.value();self.cfg['fragments']=fragments.currentData();self.cfg['turbo_mode']=mode.currentData();self.cfg['line_mbps']=line.value();self.speed_history.clear();self.cfg['aria_auto']=aria.isChecked();self.cfg['parallel_media']=parallel.isChecked()
             if self.quality.findText(quality.currentText())>=0:self.quality.setCurrentText(quality.currentText())
             self.dark.setChecked(theme.currentText()=='Dark');self.auto.setChecked(auto.isChecked());self.persist_preferences();dlg.accept()
         save.clicked.connect(apply);close.clicked.connect(dlg.reject);dlg.show()
@@ -586,6 +595,7 @@ class Window(QMainWindow):
             if k=='log':self.log.appendPlainText(v)
             elif k=='progress':self.bar.setValue(int(v))
             elif k=='transfer':self.transfer.setText(v)
+            elif k=='persist_speed':self.persist_preferences()
             elif k=='preview':
                 key,x,data=v
                 if key==self.url.text().strip():
@@ -623,7 +633,7 @@ class Window(QMainWindow):
             info=self.pending_update;self.pending_update=None;self.apply_update(info)
     def save(self):
         engine.HOME.mkdir(parents=True,exist_ok=True)
-        engine.CONFIG.write_text(json.dumps(dict(folder=self.folder.text(),quality=self.quality.currentText(),kind=self.kind.currentText(),retro_dark=self.dark.isChecked(),auto=self.auto.isChecked(),retries=int(self.cfg.get('retries',10)),fragments=engine.fragment_count(self.cfg.get('fragments',32)),turbo_mode=self.cfg.get('turbo_mode','adaptive'),line_mbps=int(self.cfg.get('line_mbps',500)),aria_auto=bool(self.cfg.get('aria_auto',True)),parallel_media=bool(self.cfg.get('parallel_media',True))),ensure_ascii=False),encoding='utf-8')
+        engine.CONFIG.write_text(json.dumps(dict(folder=self.folder.text(),quality=self.quality.currentText(),kind=self.kind.currentText(),retro_dark=self.dark.isChecked(),auto=self.auto.isChecked(),retries=int(self.cfg.get('retries',10)),fragments=engine.fragment_count(self.cfg.get('fragments',32)),turbo_mode=self.cfg.get('turbo_mode','maximum'),line_mbps=int(self.cfg.get('line_mbps',500)),aria_auto=bool(self.cfg.get('aria_auto',True)),parallel_media=bool(self.cfg.get('parallel_media',True)),speed_history=dict(list(self.speed_history.items())[-100:])),ensure_ascii=False),encoding='utf-8')
     def closeEvent(self,event):
         if self.busy and not self.allow_close:
             QMessageBox.information(self,'작업 중','작업이 끝난 뒤 종료하세요. 다운로드는 취소할 수 있습니다.');event.ignore();return

@@ -11,12 +11,12 @@ MODES=(1,2,4,8,16,32)
 
 def downloader_args(n,aria=None):
     n=max(1,min(32,int(n)))
-    args=['--concurrent-fragments',str(n),'--buffer-size','256K','--continue',
+    args=['--concurrent-fragments',str(n),'--buffer-size','1M','--continue',
           '--retry-sleep','http:exp=1:20','--retry-sleep','fragment:exp=1:20']
     if aria:
         x=min(n,16)
         args+=['--downloader',str(aria),'--downloader','dash,m3u8:native',
-               '--downloader-args',f'aria2c:--max-connection-per-server={x} --split={x} --min-split-size=4M --disk-cache=32M --file-allocation=none --max-tries=2 --retry-wait=5 --summary-interval=1 --console-log-level=warn']
+               '--downloader-args',f'aria2c:--max-connection-per-server={x} --split={x} --min-split-size=4M --disk-cache=64M --file-allocation=none --max-tries=2 --retry-wait=5 --summary-interval=1 --console-log-level=warn']
     else:args+=['--downloader','native']
     return args
 
@@ -35,7 +35,7 @@ def lower(n):
 
 class Meter:
     def __init__(self):
-        self.lock=threading.Lock();self.latest={};self.samples=[];self.peak=0
+        self.lock=threading.Lock();self.latest={};self.peak=0;self.last_time=None;self.last_total=0;self.weighted_sum=0;self.weight=0
     def sample(self,stream,line):
         value=speed_bytes(line)
         if value is None:return None
@@ -43,30 +43,43 @@ class Meter:
         with self.lock:
             self.latest[stream]=(now,value)
             total=sum(v for t,v in self.latest.values() if now-t<=3)
-            self.samples.append(total);self.peak=max(self.peak,total)
+            if self.last_time is not None:
+                dt=min(3,max(0,now-self.last_time));self.weighted_sum+=self.last_total*dt;self.weight+=dt
+            self.last_time=now;self.last_total=total;self.peak=max(self.peak,total)
             return total
     def finish(self,stream):
         with self.lock:self.latest.pop(stream,None)
     def summary(self):
-        with self.lock:return (sum(self.samples)/len(self.samples) if self.samples else 0,self.peak)
+        with self.lock:return (self.weighted_sum/self.weight if self.weight else self.last_total,self.peak)
     def label(self,current):
         avg,peak=self.summary()
         return f'현재 {current/1e6:.1f} · 평균 {avg/1e6:.1f} · 최고 {peak/1e6:.1f} MB/s'
 
 def initial_connections(mode,history,host,cap=32,line_mbps=500):
-    if mode!='adaptive':return max(1,min(cap,int(mode)))
-    limit=min(cap,4 if line_mbps<=100 else 8 if line_mbps<=300 else 16 if line_mbps<=500 else 32)
-    return min(limit,max(1,int(history.get(host,{}).get('n',min(8,limit)))))
+    cap=max(1,min(32,int(cap)))
+    previous=history.get(host,{})
+    if mode=='maximum':
+        # Start at 16 rather than a burst of 32 connections; grow only on successful work.
+        return min(cap,max(1,int(previous.get('n',16))))
+    if mode=='adaptive':
+        # Link rate is a target, not a limit on connection count.
+        return min(cap,max(1,int(previous.get('n',8))))
+    try:return max(1,min(cap,int(mode)))
+    except (ValueError,TypeError):return min(cap,8)
 
-def next_connections(n,avg,previous,failed,cap,line_mbps):
-    if failed:return lower(n)
-    if avg<=0:return n
-    # Compare completed transfers; don't restart a successful download just to test speed.
-    limit=min(cap,4 if line_mbps<=100 else 8 if line_mbps<=300 else 16 if line_mbps<=500 else 32)
-    if avg>=line_mbps*1e6/8*.85:return n
+def next_connections(n,avg,previous,failed,cap,line_mbps,mode='adaptive'):
+    cap=max(1,min(32,int(cap)))
+    if failed:return min(cap,lower(n))
+    if avg<=0:return min(cap,n)
+    if mode not in ('adaptive','maximum'):return min(cap,n)
+    target=line_mbps*1e6/8*(.94 if mode=='maximum' else .92)
+    if avg>=target:return min(cap,n)
     old=previous.get('avg',0)
-    if old and avg<old*.8:return lower(n)
-    return min(limit,n*2) if not old or avg>old*1.10 else n
+    if old and avg<old*.90:return min(cap,lower(n))
+    if n>=cap:return cap
+    if not old or avg>=old*.98:
+        return min(cap,next((x for x in MODES if x>n),cap))
+    return min(cap,n)
 
 def separate_formats(info):
     """Only split known, non-DRM, single video with two distinct selected formats."""
