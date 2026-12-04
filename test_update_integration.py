@@ -26,6 +26,10 @@ def run(exe):
             print(details)
             assert (rc!=0 if broken else rc==0), (rc,details)
             assert digest(old)==original
+            assert not old.with_name(old.name+'.bak').exists(), 'backup remained'
+            assert not old.with_name(old.name+'.update.lock').exists(), 'desktop lock remained'
+            assert not list(root.glob(old.name+'.failed-*')), 'failed binary remained'
+            assert not new.exists(), 'staged update remained'
         data=log.read_text(encoding='utf-8-sig',errors='replace')
         assert 'SUCCESS' in data and 'ROLLBACK: previous executable restored.' in data,data
         print('Packaged EXE update and rollback passed.')

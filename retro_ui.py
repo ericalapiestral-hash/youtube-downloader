@@ -725,7 +725,14 @@ def run():
         win.allow_close=True
         QTimer.singleShot(1000,app.quit)
     def ready():
-        try:updater.report_ready()
+        try:
+            marker=updater.report_ready()
+            if marker and getattr(sys,'frozen',False):
+                # Older versions leave a .bak after consuming the ready signal.
+                def cleanup(attempt=0):
+                    if updater.cleanup_confirmed_update(sys.executable,marker,engine.HOME):return
+                    if attempt<20:QTimer.singleShot(1500,lambda:cleanup(attempt+1))
+                QTimer.singleShot(2000,cleanup)
         except OSError as e:win.log.appendPlainText('Update startup signal: '+str(e))
     QTimer.singleShot(150,ready)
     sys.exit(app.exec())

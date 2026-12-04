@@ -28,6 +28,7 @@ def script_for(old,new,pid,ready,log,ack=None,digest=None,test=False):
     return prefix+r'''
 $ErrorActionPreference='Stop'
 $bak=$old+'.bak'
+$failed=$old+'.failed-'+[Guid]::NewGuid().ToString('N')
 $moved=$false
 $installed=$false
 $child=$null
@@ -41,6 +42,17 @@ function Move-Retry([string]$src,[string]$dst) {
         catch { if ($i -eq 79) {throw};Start-Sleep -Milliseconds 500 }
     }
 }
+function Remove-Generated([string]$path) {
+    for ($i=0;$i -lt 20;$i++) {
+        try {
+            if (Test-Path -LiteralPath $path -PathType Leaf) {Remove-Item -LiteralPath $path -Force -ErrorAction Stop}
+            return
+        } catch {
+            if ($i -eq 19) {Write-Log ("CLEANUP DEFERRED: "+$path);return}
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
 function Start-App([bool]$rollback) {
     Get-ChildItem Env: | Where-Object { $_.Name -like '_PYI_*' -or $_.Name -eq '_MEIPASS2' } | ForEach-Object { Remove-Item -LiteralPath ("Env:"+$_.Name) }
     $env:PYINSTALLER_RESET_ENVIRONMENT='1'
@@ -52,7 +64,13 @@ function Start-App([bool]$rollback) {
     return $proc
 }
 try {
-    $lock=[System.IO.File]::Open($old+'.update.lock','OpenOrCreate','ReadWrite','None')
+    # Keep coordination files in the app data directory, not on the desktop.
+    $pathBytes=[Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($old).ToUpperInvariant())
+    $lockHash=[Security.Cryptography.SHA256]::Create()
+    try {$lockName=[BitConverter]::ToString($lockHash.ComputeHash($pathBytes)).Replace('-','')}
+    finally {$lockHash.Dispose()}
+    $lockPath=Join-Path (Split-Path -Parent $log) ("update-"+$lockName+".lock")
+    $lock=[System.IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None')
     if (!(Test-Path -LiteralPath $new -PathType Leaf) -or !(Test-Path -LiteralPath $old -PathType Leaf)) {throw 'Missing update or current executable.'}
     $sha=[System.Security.Cryptography.SHA256]::Create()
     $inputStream=[System.IO.File]::OpenRead($new)
@@ -75,6 +93,9 @@ try {
     do {
         if (Test-Path -LiteralPath $ready) {
             Write-Log 'SUCCESS: new application started.'
+            # A ready marker confirms the replacement; cleanup is non-fatal.
+            Remove-Generated $bak
+            Remove-Generated ($old+'.update.lock')
             Remove-Item -LiteralPath $ready -Force -ErrorAction SilentlyContinue
             if ($test) { $child.WaitForExit(15000) | Out-Null }
             exit 0
@@ -93,11 +114,12 @@ try {
             $child.WaitForExit(15000) | Out-Null
         }
         if ($installed -and (Test-Path -LiteralPath $old)) {
-            Move-Retry $old ($old+'.failed')
+            Move-Retry $old $failed
         }
         if ($moved -and (Test-Path -LiteralPath $bak)) {
             Move-Retry $bak $old
             Write-Log 'ROLLBACK: previous executable restored.'
+            Remove-Generated $failed
             if (!$test) { Start-App $true | Out-Null }
         } elseif (!$moved -and (Test-Path -LiteralPath $ack) -and !$test) {
             # Relaunch only if the original process has already exited.
@@ -112,7 +134,13 @@ try {
     }
     exit 1
 } finally {
-    if ($lock) {$lock.Dispose()}
+    # Never discard a recoverable backup after a failed rollback.
+    if ($lock) {
+        if ((Test-Path -LiteralPath $old -PathType Leaf) -and (!$moved -or !(Test-Path -LiteralPath $bak))) {
+            Remove-Generated $new
+        }
+        $lock.Dispose()
+    }
     Remove-Item -LiteralPath $ack -Force -ErrorAction SilentlyContinue
 }
 '''
@@ -149,4 +177,27 @@ def begin_update(old,new,home,pid=None,digest=None):
 
 def report_ready():
     value=os.environ.pop('YTD_UPDATE_READY',None)
-    if value:Path(value).write_text('ready',encoding='ascii')
+    if value:
+        marker=Path(value)
+        marker.write_text('ready',encoding='ascii')
+        return marker
+    return None
+
+def cleanup_confirmed_update(executable,marker,home):
+    """Migration from older helpers: only clean this executable's backup
+    after its startup handshake has been consumed by the update helper."""
+    executable,marker=Path(executable),Path(marker)
+    if marker.exists() or not executable.is_file():return False
+    try:
+        with executable.open('rb') as f:
+            if f.read(2)!=b'MZ':return False
+    except OSError:return False
+    complete=True
+    for suffix in ('.bak','.update.lock'):
+        path=executable.with_name(executable.name+suffix)
+        try:
+            if path.is_symlink():continue
+            path.unlink(missing_ok=True)
+        except OSError as e:
+            complete=False;log_line(home,'Cleanup deferred: '+str(e))
+    return complete

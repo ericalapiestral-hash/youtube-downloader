@@ -55,3 +55,24 @@ class UpdaterTests(unittest.TestCase):
             with self.assertRaises(u.Cancelled):u.stage(info,old,cancel=lambda:True)
             self.assertEqual(old.read_bytes(),b'old')
             self.assertEqual(list(Path(d).iterdir()),[old])
+
+    def test_confirmed_cleanup_only_after_acknowledged_start(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);exe=root/'Connector.exe';exe.write_bytes(b'MZtest')
+            bak=root/'Connector.exe.bak';bak.write_bytes(b'old')
+            lock=root/'Connector.exe.update.lock';lock.touch()
+            marker=root/'ready';marker.touch()
+            other=root/'other.exe.bak';other.touch()
+            self.assertFalse(updater.cleanup_confirmed_update(exe,marker,root))
+            self.assertTrue(bak.exists())
+            marker.unlink()
+            self.assertTrue(updater.cleanup_confirmed_update(exe,marker,root))
+            self.assertFalse(bak.exists())
+            self.assertFalse(lock.exists())
+            self.assertTrue(other.exists())
+            self.assertTrue(exe.exists())
+    def test_cleanup_preserves_backup_if_executable_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);bak=root/'Connector.exe.bak';bak.touch()
+            self.assertFalse(updater.cleanup_confirmed_update(root/'Connector.exe',root/'ready',root))
+            self.assertTrue(bak.exists())
