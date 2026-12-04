@@ -34,3 +34,17 @@ class Tests(unittest.TestCase):
     def test_update_compatibility(self):
         self.assertEqual(release_asset_name({'assets':[{'name':'YouTubeDownloader.exe'}]}),'YouTubeDownloader.exe')
         self.assertEqual(release_asset_name({'assets':[{'name':'YouTubeDownloader.exe'},{'name':'Downloader.exe'}]}),'Downloader.exe')
+
+    def test_actual_heights_and_completed_file(self):
+        from youtube_downloader import available_heights, safe_completed_path
+        import tempfile
+        from pathlib import Path
+        a={'formats':[{'height':1080,'vcodec':'avc1'},{'height':720,'vcodec':'avc1'},{'height':2160,'has_drm':True},{'height':480,'vcodec':'none'}]}
+        b={'formats':[{'height':720,'vcodec':'avc1'}]}
+        self.assertEqual(available_heights(a),[1080,720])
+        self.assertEqual(available_heights({'entries':[a,b]}),[720])
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'video.mp4';p.touch()
+            self.assertEqual(safe_completed_path(str(p),d),p.resolve())
+            bad=Path(d)/'bad.exe';bad.touch()
+            self.assertIsNone(safe_completed_path(str(bad),d))

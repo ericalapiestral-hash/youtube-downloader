@@ -3,7 +3,7 @@ import ipaddress, hashlib, io, json, os, queue, re, shutil, subprocess, sys, thr
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-VERSION = '3.0.0'
+VERSION = '3.1.0'
 REPO = 'ericalapiestral-hash/youtube-downloader'
 HOME = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'YouTubeDownloader'
 ENGINE = HOME / 'yt-dlp.exe'
@@ -136,11 +136,30 @@ def format_args(q, kind):
 def tool_path(name):
     return shutil.which(name) or shutil.which(name+'.exe')
 
-def base_command():
+def base_command(retries=10):
     deno=tool_path('deno')
     if not deno or not tool_path('ffmpeg') or not tool_path('ffprobe'):
         raise RuntimeError('FFmpeg, FFprobe, Deno를 설치하고 프로그램을 다시 시작하세요.')
-    return [str(ENGINE),'--ignore-config','--no-playlist','--no-colors','--concat-playlist','multi_video','--retries','10','--fragment-retries','10','--abort-on-unavailable-fragments','--js-runtimes','deno:'+deno]
+    return [str(ENGINE),'--ignore-config','--no-playlist','--no-colors','--concat-playlist','multi_video','--retries',str(retries),'--fragment-retries',str(retries),'--abort-on-unavailable-fragments','--js-runtimes','deno:'+deno]
+
+def available_heights(info):
+    """Only advertised video heights; split VOD uses common heights."""
+    entries=info.get('entries')
+    if entries:
+        sets=[set(available_heights(e)) for e in entries if isinstance(e,dict)]
+        return sorted(set.intersection(*sets),reverse=True) if sets else []
+    formats=info.get('formats') or [info]
+    return sorted({f['height'] for f in formats if isinstance(f,dict) and
+                   isinstance(f.get('height'),int) and f['height']>0 and
+                   f.get('vcodec')!='none' and f.get('has_drm') is not True},reverse=True)
+
+def safe_completed_path(raw, folder):
+    """Open only an existing media file written inside the requested directory."""
+    p=Path(raw).resolve()
+    root=Path(folder).expanduser().resolve()
+    if p.is_relative_to(root) and p.is_file() and p.suffix.lower() in ('.mp4','.mp3','.m4a','.wav','.mkv','.webm'):
+        return p
+    return None
 
 def size_bytes(info):
     entries=info.get('entries')

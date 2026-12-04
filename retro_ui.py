@@ -11,57 +11,18 @@ import webbrowser
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QSize
-from PySide6.QtGui import QFont, QPixmap, QDesktopServices, QIcon, QPainter, QColor, QPen
+from PySide6.QtGui import QFont, QPixmap, QDesktopServices, QIcon, QPainter, QColor, QPen, QShortcut, QKeySequence
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QLineEdit, QPushButton,
     QComboBox, QCheckBox, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox,
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QPlainTextEdit,
-    QProgressBar, QFileDialog, QMessageBox, QStyle, QSizePolicy
+    QProgressBar, QFileDialog, QMessageBox, QStyle, QSizePolicy, QScrollArea, QDialog, QTabWidget, QSpinBox, QFormLayout
 )
 import youtube_downloader as engine
 import updater
 
-def stylesheet(dark):
-    c = dict(bg='#292f36', panel='#343c45', field='#242a31', text='#e7eaf0', muted='#aeb9c7', light='#576574', shadow='#151c24', mid='#46515e', accent='#409b9c', sel='#234d63') if dark else dict(bg='#dedfdc', panel='#e8e9e6', field='#fafbf9', text='#172636', muted='#52616d', light='#ffffff', shadow='#8d9699', mid='#c9cece', accent='#087f83', sel='#d4e6e9')
-    return f"""
-    QWidget {{ background:{c['bg']}; color:{c['text']}; font-family:'Segoe UI','Malgun Gothic'; font-size:13px; }}
-    QMainWindow {{ background:{c['bg']}; }}
-    QFrame#banner {{ background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #142c52,stop:1 #276b83); border-top:1px solid #7e9db1; border-left:1px solid #7e9db1; border-right:1px solid #14283f; border-bottom:1px solid #14283f; }}
-    QFrame#banner QLabel {{ background:transparent; color:#ffffff; }}
-    QLabel#brand {{ font-size:23px; font-weight:700; }}
-    QLabel#subtitle {{ font-size:12px; color:#c3dce4; }}
-    QLabel#version {{ font-family:Consolas; color:#dbe9ed; font-size:12px; }}
-    QLabel#muted {{ color:{c['muted']}; }}
-    QGroupBox {{ background:{c['panel']}; border:1px solid {c['shadow']}; border-top-color:{c['light']}; margin-top:14px; padding:13px 11px 11px; font-weight:600; }}
-    QGroupBox::title {{ subcontrol-origin:margin; left:10px; padding:0 5px; color:{c['text']}; background:{c['bg']}; }}
-    QGroupBox QLabel, QGroupBox QCheckBox {{ background:transparent; font-weight:400; }}
-    QLineEdit,QComboBox,QPlainTextEdit,QTableWidget {{ background:{c['field']}; border:1px solid {c['shadow']}; border-bottom-color:{c['light']}; border-right-color:{c['light']}; selection-background-color:{c['sel']}; selection-color:{c['text']}; }}
-    QLineEdit,QComboBox {{ min-height:29px; padding:3px 7px; }}
-    QLineEdit:focus,QComboBox:focus {{ border:1px solid {c['accent']}; }}
-    QComboBox::drop-down {{ width:24px; border-left:1px solid {c['shadow']}; }}
-    QComboBox QAbstractItemView {{ background:{c['field']}; selection-background-color:{c['sel']}; }}
-    QPushButton {{ background:{c['panel']}; border:1px solid {c['shadow']}; border-top-color:{c['light']}; border-left-color:{c['light']}; padding:6px 12px; min-height:20px; }}
-    QPushButton:hover {{ background:{c['mid']}; }}
-    QPushButton:pressed {{ border-top-color:{c['shadow']}; border-left-color:{c['shadow']}; border-bottom-color:{c['light']}; border-right-color:{c['light']}; padding-top:7px; padding-bottom:5px; }}
-    QPushButton:focus {{ border:1px solid {c['accent']}; }}
-    QPushButton:disabled {{ color:{c['muted']}; background:{c['bg']}; }}
-    QPushButton#primary {{ color:white; background:#087f83; border-top-color:#63b8b6; border-left-color:#63b8b6; border-bottom-color:#034e53; border-right-color:#034e53; font-weight:700; min-height:26px; }}
-    QPushButton#primary:hover {{ background:#0d9296; }}
-    QPushButton#primary:disabled {{ background:{c['mid']}; color:{c['muted']}; }}
-    QLabel#thumbnail {{ background:{c['field']}; border:1px solid {c['shadow']}; color:{c['muted']}; }}
-    QHeaderView::section {{ background:{c['mid']}; border:1px solid {c['shadow']}; border-top-color:{c['light']}; border-left-color:{c['light']}; padding:6px; }}
-    QTableWidget {{ gridline-color:{c['mid']}; }}
-    QTableWidget::item {{ padding:4px; }}
-    QProgressBar {{ border:1px solid {c['shadow']}; border-bottom-color:{c['light']}; background:{c['field']}; text-align:center; min-height:18px; color:{c['text']}; }}
-    QProgressBar::chunk {{ background:{c['accent']}; width:10px; margin:1px; }}
-    QFrame#status {{ border-top:1px solid {c['shadow']}; background:{c['panel']}; }}
-    QFrame#status QLabel {{ background:transparent; }}
-    QMenuBar {{ background:{c['bg']}; }}
-    QMenu {{ background:{c['panel']}; border:1px solid {c['shadow']}; }}
-    QMenu::item:selected {{ background:{c['sel']}; }}
-    QToolTip {{ background:{c['field']}; color:{c['text']}; border:1px solid {c['shadow']}; }}
-    """
+from retro_theme import stylesheet, platform_icon
 
 def app_icon():
     p=QPixmap(48,48); p.fill(Qt.GlobalColor.transparent)
@@ -76,72 +37,130 @@ def app_icon():
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.events=queue.Queue(); self.busy=False; self.cancel=threading.Event(); self.proc=None; self.jobs=[]; self.preview_key=None; self.allow_close=False
+        self.events=queue.Queue(); self.busy=False; self.cancel=threading.Event(); self.proc=None; self.jobs=[]; self.preview_key=None; self.allow_close=False; self.metadata=None; self.job_progress={}; self.completed_files={}; self.shortcuts=[]; self.tools_dialog=None
         try: self.cfg=json.loads(engine.CONFIG.read_text(encoding='utf-8'))
         except (OSError,ValueError): self.cfg={}
         if not isinstance(self.cfg,dict): self.cfg={}
-        self.setWindowTitle('Downloader | Retro Modern'); self.setWindowIcon(app_icon()); self.resize(1040,780); self.setMinimumSize(820,660)
+        self.setWindowTitle('Downloader | Retro Modern'); self.setWindowIcon(app_icon()); self.setMinimumSize(720,480); screen=QApplication.primaryScreen().availableGeometry(); self.resize(min(1120,screen.width()-24),min(900,screen.height()-72))
         self.actions=[]
-        central=QWidget(); self.setCentralWidget(central); outer=QVBoxLayout(central); outer.setContentsMargins(14,9,14,0); outer.setSpacing(8)
-        banner=QFrame(objectName='banner'); h=QHBoxLayout(banner); h.setContentsMargins(15,10,15,10)
+        central=QWidget(); self.setCentralWidget(central)
+        root=QVBoxLayout(central); root.setContentsMargins(0,0,0,0); root.setSpacing(0)
+        self.scroll=QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        root.addWidget(self.scroll,1)
+        content=QWidget(); self.scroll.setWidget(content)
+        outer=QVBoxLayout(content); outer.setContentsMargins(16,16,16,16); outer.setSpacing(16)
+        banner=QFrame(objectName='banner'); h=QHBoxLayout(banner); h.setContentsMargins(16,12,16,12); h.setSpacing(12)
         icon=QLabel(); icon.setPixmap(self.windowIcon().pixmap(44,44)); h.addWidget(icon)
-        brand=QVBoxLayout(); brand.setSpacing(2)
-        brand.addWidget(QLabel('Downloader',objectName='brand')); brand.addWidget(QLabel('R E T R O   M O D E R N   /   MULTI-PLATFORM',objectName='subtitle')); h.addLayout(brand,1)
+        brand=QVBoxLayout(); brand.setSpacing(4)
+        brand.addWidget(QLabel('Downloader',objectName='brand')); brand.addWidget(QLabel('RETRO MODERN / MULTI-PLATFORM',objectName='subtitle')); h.addLayout(brand,1)
         h.addWidget(QLabel('v'+engine.VERSION+'\nWINDOWS EDITION',objectName='version',alignment=Qt.AlignmentFlag.AlignRight)); outer.addWidget(banner)
-        top=QHBoxLayout(); top.setSpacing(12); outer.addLayout(top)
-        form=QGroupBox('01  /  다운로드 설정'); g=QGridLayout(form); g.setHorizontalSpacing(8); g.setVerticalSpacing(8); g.setColumnStretch(1,1)
+        self.top_layout=QHBoxLayout(); self.top_layout.setSpacing(16); outer.addLayout(self.top_layout)
+        self.form=QGroupBox('01  /  다운로드 설정'); g=QGridLayout(self.form); g.setContentsMargins(16,22,16,16); g.setHorizontalSpacing(8); g.setVerticalSpacing(8)
+        g.setColumnMinimumWidth(0,76); g.setColumnStretch(1,1); g.setColumnStretch(3,1)
         self.url=QLineEdit(); self.url.setPlaceholderText('YouTube / 치지직 / SOOP / 기타 영상 URL'); self.url.setClearButtonEnabled(True)
-        self.platform=QLabel('플랫폼: —',objectName='muted'); g.addWidget(self.platform,6,0,1,4)
-        g.addWidget(QLabel('영상 URL'),0,0); g.addWidget(self.url,0,1,1,2); g.addWidget(self.button('붙여넣기',self.paste),0,3)
+        self.url.setMinimumWidth(0)
+        self.platform=QLabel('플랫폼: —',objectName='muted')
+        self.platform.setMinimumHeight(20)
+        g.addWidget(QLabel('영상 URL'),0,0); g.addWidget(self.url,0,1,1,3); g.addWidget(self.button('붙여넣기',self.paste),0,4)
+        g.addWidget(self.platform,1,1,1,4)
         self.kind=QComboBox(); self.kind.addItems(['MP4','MP3','M4A','WAV']); self.kind.setCurrentText(self.cfg.get('kind','MP4'))
         self.quality=QComboBox(); self.quality.addItems(['최고 화질','2160p','1440p','1080p','720p','480p','360p']); self.quality.setCurrentText(self.cfg.get('quality','1080p'))
-        g.addWidget(QLabel('파일 형식'),1,0); g.addWidget(self.kind,1,1,1,3)
-        g.addWidget(QLabel('영상 화질'),2,0); g.addWidget(self.quality,2,1,1,3)
-        self.folder=QLineEdit(str(self.cfg.get('folder',Path.home()/'Downloads'))); g.addWidget(QLabel('저장 폴더'),3,0); g.addWidget(self.folder,3,1,1,2); g.addWidget(self.button('찾아보기…',self.browse),3,3)
-        preset=QHBoxLayout()
+        g.addWidget(QLabel('파일 형식'),2,0); g.addWidget(self.kind,2,1); g.addWidget(QLabel('화질'),2,2); g.addWidget(self.quality,2,3,1,2)
+        self.folder=QLineEdit(str(self.cfg.get('folder',Path.home()/'Downloads'))); self.folder.setMinimumWidth(0)
+        g.addWidget(QLabel('저장 폴더'),3,0); g.addWidget(self.folder,3,1,1,3); g.addWidget(self.button('찾아보기…',self.browse),3,4)
+        for widget in (self.url,self.kind,self.quality,self.folder):
+            widget.setMinimumHeight(32); widget.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+        preset=QHBoxLayout(); preset.setSpacing(8)
         for name,k,q in [('최고 화질','MP4','최고 화질'),('빠른 저장','MP4','720p'),('음원만','MP3','1080p')]:
-            preset.addWidget(self.button(name,lambda checked=False,k=k,q=q:self.preset(k,q)))
-        g.addLayout(preset,4,1,1,3)
-        command=QHBoxLayout(); command.addWidget(self.button('영상 정보',lambda:self.preview())); command.addWidget(self.button('＋ 대기열 추가',self.add)); command.addWidget(self.button('폴더 열기',self.open_folder)); g.addLayout(command,5,0,1,4)
-        top.addWidget(form,6)
-        preview=QGroupBox('02  /  영상 정보'); p=QVBoxLayout(preview); p.setSpacing(5)
-        self.thumb=QLabel('NO SIGNAL',objectName='thumbnail',alignment=Qt.AlignmentFlag.AlignCenter); self.thumb.setFixedHeight(108); p.addWidget(self.thumb)
-        self.title=QLabel('URL을 입력하세요.'); self.title.setWordWrap(True); p.addWidget(self.title)
-        self.info=QLabel('재생시간 —  |  용량 —',objectName='muted'); self.info.setWordWrap(True); p.addWidget(self.info); top.addWidget(preview,4)
-        qbox=QGroupBox('03  /  다운로드 대기열'); ql=QVBoxLayout(qbox); ql.setSpacing(7)
-        self.table=QTableWidget(0,4); self.table.setHorizontalHeaderLabels(['영상 / URL','형식','화질','상태']); self.table.verticalHeader().hide(); self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows); self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection); self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
-        for i in (1,2,3): self.table.horizontalHeader().setSectionResizeMode(i,QHeaderView.ResizeMode.ResizeToContents)
-        self.table.setMinimumHeight(105); ql.addWidget(self.table)
-        row=QHBoxLayout(); row.addWidget(self.button('↑ 위로',lambda:self.move(-1))); row.addWidget(self.button('↓ 아래로',lambda:self.move(1))); row.addWidget(self.button('선택 삭제',self.remove)); row.addStretch()
-        self.count=QLabel('0개 항목',objectName='muted'); row.addWidget(self.count); ql.addLayout(row); outer.addWidget(qbox,2)
-        work=QGroupBox('04  /  작업 상태'); w=QVBoxLayout(work); w.setSpacing(6)
-        progress=QHBoxLayout(); self.bar=QProgressBar(); self.bar.setRange(0,100); self.bar.setValue(0); progress.addWidget(self.bar,1); self.transfer=QLabel('속도 —  |  남은 시간 —',objectName='muted'); progress.addWidget(self.transfer); w.addLayout(progress)
-        self.log=QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumBlockCount(1200); self.log.setFont(QFont('Consolas',10)); self.log.setMinimumHeight(58); self.log.setMaximumHeight(100); self.log.setPlaceholderText('시스템 로그가 여기에 표시됩니다.'); w.addWidget(self.log)
+            preset.addWidget(self.button(name,lambda checked=False,k=k,q=q:self.preset(k,q)),1)
+        g.addWidget(QLabel('프리셋'),4,0); g.addLayout(preset,4,1,1,4)
+        command=QHBoxLayout(); command.setSpacing(8)
+        command.addWidget(self.button('영상 정보',lambda:self.preview()),1)
+        self.add_btn=self.button('＋ 대기열 추가',self.add); self.add_btn.setObjectName('secondary'); command.addWidget(self.add_btn,1)
+        command.addWidget(self.button('폴더 열기',self.open_folder),1); g.addLayout(command,5,0,1,5)
+        self.top_layout.addWidget(self.form,6)
+        self.preview_panel=QGroupBox('02  /  영상 정보'); p=QVBoxLayout(self.preview_panel); p.setContentsMargins(16,22,16,16); p.setSpacing(8)
+        self.thumb=QLabel('VIDEO PREVIEW',objectName='thumbnail',alignment=Qt.AlignmentFlag.AlignCenter); self.thumb.setMinimumHeight(120); self.thumb.setMaximumHeight(144); self.thumb.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Expanding); p.addWidget(self.thumb,1)
+        self.title=QLabel('URL을 입력하세요.'); self.title.setWordWrap(True); self.title.setMinimumHeight(36); self.title.setMaximumHeight(48); self.title.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred); p.addWidget(self.title)
+        self.info=QLabel('재생시간 —  |  용량 —',objectName='muted'); self.info.setWordWrap(True); self.info.setMinimumHeight(36); p.addWidget(self.info); self.top_layout.addWidget(self.preview_panel,4)
+        qbox=QGroupBox('03  /  다운로드 대기열'); ql=QVBoxLayout(qbox); ql.setContentsMargins(16,22,16,16); ql.setSpacing(8)
+        self.table=QTableWidget(0,5); self.table.setHorizontalHeaderLabels(['영상 제목 / 플랫폼','형식','화질','진행률','상태']); self.table.verticalHeader().hide(); self.table.verticalHeader().setDefaultSectionSize(32); self.table.horizontalHeader().setMinimumHeight(32)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows); self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection); self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers); self.table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+        for i,width in ((1,64),(2,84),(3,96),(4,100)):
+            self.table.horizontalHeader().setSectionResizeMode(i,QHeaderView.ResizeMode.Fixed);self.table.setColumnWidth(i,width)
+        self.table.setMinimumHeight(136); ql.addWidget(self.table,1)
+        row=QHBoxLayout(); row.setSpacing(8)
+        row.addWidget(self.button('↑ 위로',lambda:self.move(-1))); row.addWidget(self.button('↓ 아래로',lambda:self.move(1))); row.addWidget(self.button('선택 삭제',self.remove)); row.addWidget(self.button('완료 정리',self.clear_completed)); row.addStretch()
+        self.count=QLabel('전체 0개 · 완료 0개',objectName='muted'); row.addWidget(self.count); ql.addLayout(row)
+        row2=QHBoxLayout(); row2.setSpacing(8)
+        row2.addWidget(self.button('실패 항목 재시도',self.retry_failed)); row2.addWidget(self.button('완료 파일 실행',self.open_completed,False)); row2.addStretch(); ql.addLayout(row2)
+        self.table.cellDoubleClicked.connect(lambda *_:self.open_completed()); outer.addWidget(qbox,2)
+        work=QGroupBox('04  /  작업 상태'); w=QVBoxLayout(work); w.setContentsMargins(16,22,16,16); w.setSpacing(8)
+        progress=QHBoxLayout(); self.phase=QLabel('다운로드 준비 완료'); progress.addWidget(self.phase,1); self.transfer=QLabel('속도 —  |  남은 시간 —',objectName='muted'); progress.addWidget(self.transfer); w.addLayout(progress)
+        self.bar=QProgressBar(); self.bar.setRange(0,100); self.bar.setValue(0); self.bar.setMinimumHeight(22); self.bar.setFormat('%p%'); w.addWidget(self.bar)
+        self.log=QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumBlockCount(1200); self.log.setFont(QFont('Consolas',10)); self.log.setMinimumHeight(76); self.log.setMaximumHeight(120); self.log.setPlaceholderText('시스템 로그가 여기에 표시됩니다.'); w.addWidget(self.log)
         outer.addWidget(work,1)
-        footer=QHBoxLayout(); self.start_btn=self.button('▶ 다운로드 시작',self.start); self.start_btn.setObjectName('primary'); footer.addWidget(self.start_btn,2); self.stop_btn=self.button('■ 취소',self.stop,False); self.stop_btn.setEnabled(False); footer.addWidget(self.stop_btn)
-        footer.addStretch(); footer.addWidget(self.button('필수 도구 설치',self.install_tools)); footer.addWidget(self.button('엔진 업데이트',self.update_engine)); footer.addWidget(self.button('앱 업데이트',lambda:self.check_update(False))); outer.addLayout(footer)
-        status=QFrame(objectName='status'); sl=QHBoxLayout(status); sl.setContentsMargins(8,6,8,6); self.status=QLabel('●  준비 완료'); sl.addWidget(self.status,1); self.tools=QLabel(); sl.addWidget(self.tools); self.auto=QCheckBox('자동 업데이트 확인'); self.auto.setChecked(bool(self.cfg.get('auto',True))); sl.addWidget(self.auto); self.dark=QCheckBox('다크 모드'); self.dark.setChecked(bool(self.cfg.get('retro_dark',False))); sl.addWidget(self.dark); outer.addWidget(status)
+        footer=QHBoxLayout(); footer.setSpacing(8); self.start_btn=self.button('▶ 다운로드 시작',self.start); self.start_btn.setObjectName('primary'); self.start_btn.setMinimumHeight(40); footer.addWidget(self.start_btn,2)
+        self.stop_btn=self.button('■ 취소',self.stop,False); self.stop_btn.setEnabled(False); self.stop_btn.setMinimumHeight(40); footer.addWidget(self.stop_btn)
+        footer.addStretch(); footer.addWidget(self.button('로그 보기',self.toggle_log,False)); footer.addWidget(self.button('도구 관리',self.settings,False)); footer.addWidget(self.button('앱 업데이트',lambda:self.check_update(False))); outer.addLayout(footer)
+        status=QFrame(objectName='status'); sl=QHBoxLayout(status); sl.setContentsMargins(16,8,16,8); sl.setSpacing(16)
+        self.status=QLabel('●  준비 완료'); sl.addWidget(self.status,1); self.tools=QLabel(); sl.addWidget(self.tools)
+        self.auto=QCheckBox('자동 업데이트'); self.auto.setChecked(bool(self.cfg.get('auto',True))); sl.addWidget(self.auto)
+        self.dark=QCheckBox('다크 모드'); self.dark.setChecked(bool(self.cfg.get('retro_dark',True))); sl.addWidget(self.dark); root.addWidget(status)
+        self.auto.toggled.connect(self.persist_preferences)
         filemenu=self.menuBar().addMenu('파일(&F)'); filemenu.addAction('저장 폴더 열기',self.open_folder); filemenu.addAction('종료',self.close)
-        toolmenu=self.menuBar().addMenu('도구(&T)'); toolmenu.addAction('필수 도구 설치',self.install_tools); toolmenu.addAction('엔진 업데이트',self.update_engine); toolmenu.addAction('프로그램 업데이트',lambda:self.check_update(False))
-        helpmenu=self.menuBar().addMenu('도움말(&H)'); helpmenu.addAction('GitHub Releases',lambda:webbrowser.open('https://github.com/'+engine.REPO+'/releases')); helpmenu.addAction('정보',lambda:QMessageBox.information(self,'Retro Modern','Downloader '+engine.VERSION+'\nRetro Modern / Qt\n다운로드 권한이 있는 콘텐츠에만 사용하세요.'))
-        self.dark.toggled.connect(self.apply_theme); self.kind.currentTextChanged.connect(self.format_changed); self.quality.currentTextChanged.connect(self.invalidate_preview); self.url.textChanged.connect(self.invalidate_preview); self.url.returnPressed.connect(self.preview)
+        viewmenu=self.menuBar().addMenu('보기(&V)'); viewmenu.addAction('테마 전환',lambda:self.dark.toggle()); viewmenu.addAction('로그 보기',self.toggle_log)
+        toolmenu=self.menuBar().addMenu('도구(&T)'); toolmenu.addAction('도구 및 설정 관리',self.settings); toolmenu.addAction('필수 도구 설치',self.install_tools); toolmenu.addAction('엔진 업데이트',self.update_engine); toolmenu.addAction('프로그램 업데이트',lambda:self.check_update(False))
+        helpmenu=self.menuBar().addMenu('도움말(&H)'); helpmenu.addAction('GitHub Releases',lambda:webbrowser.open('https://github.com/'+engine.REPO+'/releases')); helpmenu.addAction('정보 및 단축키',self.help)
+        for seq,fn in [('Ctrl+L',self.focus_url),('Ctrl+Return',self.add),('F5',self.start),('Ctrl+O',self.open_folder),('Ctrl+,',self.settings),('Ctrl+T',lambda:self.dark.toggle()),('F1',self.help)]:
+            shortcut=QShortcut(QKeySequence(seq),self); shortcut.activated.connect(fn); self.shortcuts.append(shortcut)
+        shortcut=QShortcut(QKeySequence('Delete'),self.table); shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut); shortcut.activated.connect(self.remove); self.shortcuts.append(shortcut)
+        self.dark.toggled.connect(self.apply_theme); self.dark.toggled.connect(self.persist_preferences); self.kind.currentTextChanged.connect(self.format_changed); self.quality.currentTextChanged.connect(self.update_meta_label); self.url.textChanged.connect(self.invalidate_preview); self.url.returnPressed.connect(self.preview)
         self.apply_theme(); self.format_changed(); self.refresh_tools()
         self.poll_timer=QTimer(self); self.poll_timer.timeout.connect(self.poll); self.poll_timer.start(80)
         self.preview_timer=QTimer(self); self.preview_timer.setSingleShot(True); self.preview_timer.timeout.connect(self.auto_preview); self.url.textChanged.connect(lambda:self.preview_timer.start(750))
         if self.auto.isChecked() and '--smoke-test' not in sys.argv: QTimer.singleShot(600,self.auto_check)
 
     def button(self,label,fn,lock=True):
-        b=QPushButton(label); b.clicked.connect(fn)
+        b=QPushButton(label); b.setMinimumHeight(32); b.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Fixed); b.clicked.connect(fn)
         if lock: self.actions.append(b)
         return b
     def apply_theme(self,*_): QApplication.instance().setStyleSheet(stylesheet(self.dark.isChecked()))
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if hasattr(self,'top_layout'):
+            # Keep all controls reachable even on a small logical desktop at high DPI.
+            from PySide6.QtWidgets import QBoxLayout
+            self.top_layout.setDirection(QBoxLayout.Direction.TopToBottom if self.width()<980 else QBoxLayout.Direction.LeftToRight)
+    def persist_preferences(self,*_):
+        try:self.save()
+        except OSError:pass
+    def focus_url(self):
+        if not self.busy:self.url.setFocus();self.url.selectAll()
+    def help(self):
+        QMessageBox.information(self,'Downloader / Retro Modern','Ctrl+L URL · Enter 영상 정보 · Ctrl+Enter 대기열 추가\nF5 다운로드 · Ctrl+O 폴더 · Ctrl+, 설정 · Ctrl+T 테마\nDelete 선택 행 삭제 · F1 도움말\n다운로드 권한이 있는 영상에만 사용하세요.')
+    def toggle_log(self):self.log.setVisible(not self.log.isVisible())
     def refresh_tools(self):
         ok=all(engine.tool_path(x) for x in ('ffmpeg','ffprobe','deno')); self.tools.setText('FFmpeg / Deno: '+('READY' if ok else '설치 필요'))
     def invalidate_preview(self,*_):
-        self.preview_key=None; self.platform.setText('플랫폼: '+engine.platform_for(self.url.text().strip())); self.title.setText('영상 정보 확인 대기'); self.info.setText('재생시간 —  |  용량 —'); self.thumb.setPixmap(QPixmap()); self.thumb.setText('NO SIGNAL')
+        self.preview_key=None;self.metadata=None; self.platform.setText('플랫폼: '+engine.platform_for(self.url.text().strip())); self.title.setText('영상 정보 확인 대기'); self.title.setToolTip(''); self.info.setText('재생시간 —  |  용량 —'); self.thumb.setPixmap(QPixmap()); self.thumb.setText('VIDEO PREVIEW')
+        old=self.quality.currentText(); self.quality.blockSignals(True);self.quality.clear();self.quality.addItems(['최고 화질','2160p','1440p','1080p','720p','480p','360p']);self.quality.setCurrentText(old);self.quality.blockSignals(False)
     def format_changed(self,*_):
-        self.quality.setEnabled(self.kind.currentText()=='MP4' and not self.busy); self.invalidate_preview()
-    def preset(self,k,q): self.kind.setCurrentText(k); self.quality.setCurrentText(q)
+        self.quality.setEnabled(self.kind.currentText()=='MP4' and not self.busy); self.update_meta_label()
+    def preset(self,k,q):
+        self.kind.setCurrentText(k)
+        if self.quality.findText(q)>=0:self.quality.setCurrentText(q)
+        elif q=='720p':
+            choices=[int(self.quality.itemText(i)[:-1]) for i in range(1,self.quality.count()) if self.quality.itemText(i).endswith('p')]
+            self.quality.setCurrentText(str(max((h for h in choices if h<=720),default=0))+'p' if any(h<=720 for h in choices) else '최고 화질')
+    def update_meta_label(self,*_):
+        if not self.metadata:return
+        x=self.metadata
+        size=engine.estimated_size(x) if self.kind.currentText()=='MP4' and self.quality.currentText()=='최고 화질' else '변환/선택 후 결정'
+        self.info.setText(f"재생시간 {engine.duration_label(x)}  |  {self.kind.currentText()} · {self.quality.currentText() if self.kind.currentText()=='MP4' else '음원'}\n예상 용량 {size}")
+    def set_formats(self,x):
+        old=self.quality.currentText(); self.quality.blockSignals(True);self.quality.clear();self.quality.addItem('최고 화질');self.quality.addItems([str(h)+'p' for h in engine.available_heights(x)]);self.quality.setCurrentText(old if self.quality.findText(old)>=0 else '최고 화질');self.quality.blockSignals(False)
+        self.update_meta_label()
     def paste(self): self.url.setText(QApplication.clipboard().text().strip())
     def browse(self):
         d=QFileDialog.getExistingDirectory(self,'저장 폴더 선택',self.folder.text())
@@ -164,7 +183,7 @@ class Window(QMainWindow):
         self.quality.setEnabled(not value and self.kind.currentText()=='MP4'); self.stop_btn.setEnabled(value and cancelable)
     def launch(self,label,fn,cancelable=False):
         if self.busy:return False
-        self.cancel.clear(); self.set_busy(True,cancelable); self.status.setText('●  '+label)
+        self.cancel.clear(); self.set_busy(True,cancelable); self.status.setText('●  '+label);self.phase.setText(label)
         def work():
             try:fn(); self.emit('done','취소됨' if self.cancel.is_set() else '완료')
             except Exception as e:self.emit('log',str(e)); self.emit('done','실패 — 로그 확인')
@@ -174,10 +193,10 @@ class Window(QMainWindow):
     def preview(self,quiet=False):
         j=self.job(quiet)
         if not j:return
-        if self.preview_key==j[:3]:return
+        if self.busy or self.preview_key==j[0]:return
         self.title.setText('영상 정보를 불러오는 중…')
         def work():
-            engine.engine_ready(); cmd=engine.base_command()+engine.format_args(j[1],j[2])+['--skip-download','--dump-single-json','--',engine.normalize_url(j[0])]
+            engine.engine_ready(); cmd=engine.base_command()+['--skip-download','--dump-single-json','--',engine.normalize_url(j[0])]
             r=subprocess.run(cmd,capture_output=True,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS,timeout=90)
             if r.returncode: raise RuntimeError(r.stderr)
             x=json.loads(r.stdout); duration=engine.duration_label(x); data=b''
@@ -185,20 +204,47 @@ class Window(QMainWindow):
                 try:
                     with engine.request(x['thumbnail']) as f:data=f.read(4*1024*1024)
                 except Exception:pass
-            self.emit('preview',(j[:3],x.get('title',''),f'{engine.platform_for(j[0])}  |  {duration}  |  {engine.estimated_size(x)}'+(' (변환 전)' if j[2]!='MP4' else ''),data))
+            self.emit('preview',(j[0],x,data))
         self.launch('영상 정보 확인 중',work)
     def add(self):
         if self.busy:return
         j=self.job()
         if j:
-            title=self.title.text() if self.preview_key==j[:3] else j[0]
+            title=self.title.text() if self.preview_key==j[0] else j[0]
+            if any(old==j for old,_,_ in self.jobs):QMessageBox.information(self,'대기열','동일한 항목이 이미 있습니다.');return
             self.jobs.append((j,title,'대기'));self.redraw();self.url.clear()
     def redraw(self):
         self.table.setRowCount(len(self.jobs))
         for i,(j,title,status) in enumerate(self.jobs):
-            for col,v in enumerate(('['+engine.platform_for(j[0])+'] '+title,j[2],j[1] if j[2]=='MP4' else '—',status)):
-                item=QTableWidgetItem(v);item.setToolTip(j[0] if col==0 else v);self.table.setItem(i,col,item)
-        self.count.setText(f'{len(self.jobs)}개 항목')
+            name=engine.platform_for(j[0])
+            progress=self.job_progress.get(j,0)
+            for col,v in enumerate((f'[{name}] {title}',j[2],j[1] if j[2]=='MP4' else '—',f'{progress:.1f}%',status)):
+                item=QTableWidgetItem(v);item.setToolTip(j[0] if col==0 else v)
+                if col==0:item.setIcon(platform_icon(name))
+                else:item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(i,col,item)
+        self.update_count()
+    def update_count(self):
+        self.count.setText(f'전체 {len(self.jobs)}개 · 완료 {sum(s=="완료" for _,_,s in self.jobs)}개')
+    def clear_completed(self):
+        if self.busy:return
+        self.jobs=[x for x in self.jobs if x[2]!='완료'];self.redraw()
+    def open_completed(self):
+        i=self.table.currentRow()
+        if not 0<=i<len(self.jobs) or self.jobs[i][2]!='완료':
+            QMessageBox.information(self,'완료 파일','완료된 항목을 선택하세요.');return
+        j=self.jobs[i][0]
+        try:
+            p=engine.safe_completed_path(self.completed_files.get(j,''),j[3])
+            if p and QDesktopServices.openUrl(QUrl.fromLocalFile(str(p))):return
+        except (OSError,ValueError):pass
+        QMessageBox.information(self,'완료 파일','완료 파일 경로를 확인할 수 없습니다. 저장 폴더를 엽니다.')
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(j[3]).resolve())))
+    def retry_failed(self):
+        if self.busy:return
+        todo=[(i,j) for i,(j,_,status) in enumerate(self.jobs) if status in ('실패','취소')]
+        if not todo:QMessageBox.information(self,'재시도','실패하거나 취소된 항목이 없습니다.');return
+        self.download(todo)
     def move(self,delta):
         i=self.table.currentRow(); n=i+delta
         if not self.busy and i>=0 and 0<=n<len(self.jobs):
@@ -208,34 +254,43 @@ class Window(QMainWindow):
         if not self.busy and i>=0:self.jobs.pop(i);self.redraw()
     def start(self):
         if self.busy:return
-        if not self.jobs:
+        if self.url.text().strip():
             j=self.job()
             if not j:return
-            self.jobs.append((j,self.title.text() if self.preview_key==j[:3] else j[0],'대기'));self.redraw()
+            if not any(old==j for old,_,_ in self.jobs):self.jobs.append((j,self.title.text() if self.preview_key==j[0] else j[0],'대기'));self.redraw()
         todo=[(i,j) for i,(j,_,s) in enumerate(self.jobs) if s!='완료']
         if not todo:QMessageBox.information(self,'대기열','새 영상을 추가하세요.');return
+        self.download(todo)
+    def download(self,todo):
+        retries=int(self.cfg.get('retries',10))
         def work():
             engine.engine_ready(); failures=0
             for i,(u,q,k,d) in todo:
                 if self.cancel.is_set():break
-                self.emit('row',(i,'다운로드 중'));self.emit('progress',0);self.emit('log',u)
+                self.emit('row',(i,'다운로드 중'));self.emit('job_progress',(i,0));self.emit('progress',0);self.emit('log',u)
                 try:
                     Path(d).mkdir(parents=True,exist_ok=True)
-                    cmd=engine.base_command()+engine.format_args(q,k)+['--newline','--progress','--windows-filenames','-P',d,'-o','%(title).160B [%(extractor_key)s-%(id)s].%(ext)s','--',engine.normalize_url(u)]
+                    cmd=engine.base_command(retries)+engine.format_args(q,k)+['--newline','--progress','--no-simulate','--print','after_move:__DOWNLOADER_FILE__%(filepath)j','--windows-filenames','-P',d,'-o','%(title).160B [%(extractor_key)s-%(id)s].%(ext)s','--',engine.normalize_url(u)]
                     with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS) as p:
                         self.proc=p
                         if self.cancel.is_set():self.kill(p)
                         for line in p.stdout:
                             self.emit('log',line.rstrip())
+                            if line.startswith('__DOWNLOADER_FILE__'):
+                                try:self.emit('file',(i,json.loads(line[len('__DOWNLOADER_FILE__'):].strip())))
+                                except (ValueError,TypeError):pass
+                            if line.startswith(('[Merger]','[ExtractAudio]','[VideoRemuxer]','[Concat]','[Fixup')):
+                                self.emit('row',(i,'후처리 중'))
                             m=re.search(r'\[download\]\s+(\d+(?:\.\d+)?)%',line)
-                            if m:self.emit('progress',float(m.group(1)))
+                            if m:
+                                value=min(99.9,float(m.group(1)));self.emit('progress',value);self.emit('job_progress',(i,value))
                             speed=re.search(r'\bat\s+(\S+/s)',line); eta=re.search(r'\bETA\s+(\S+)',line)
                             if speed or eta:self.emit('transfer',f"속도 {speed.group(1) if speed else '—'}  |  남은 시간 {eta.group(1) if eta else '—'}")
                         rc=p.wait()
                     self.proc=None
                     if self.cancel.is_set():self.emit('row',(i,'취소'))
                     elif rc:failures+=1;self.emit('row',(i,'실패'))
-                    else:self.emit('progress',100);self.emit('row',(i,'완료'))
+                    else:self.emit('progress',100);self.emit('job_progress',(i,100));self.emit('row',(i,'완료'))
                 except Exception as e:
                     self.proc=None;failures+=1;self.emit('row',(i,'실패'));self.emit('log',str(e))
             if failures:raise RuntimeError(f'{failures}개 다운로드 실패')
@@ -246,6 +301,48 @@ class Window(QMainWindow):
     def stop(self):
         self.cancel.set()
         if self.proc:threading.Thread(target=self.kill,args=(self.proc,),daemon=True).start()
+    def settings(self):
+        if self.tools_dialog and self.tools_dialog.isVisible():self.tools_dialog.raise_();self.tools_dialog.activateWindow();return
+        dlg=QDialog(self);self.tools_dialog=dlg;dlg.setWindowTitle('Downloader — 도구 및 설정 관리');dlg.resize(620,440);dlg.setMinimumSize(460,340)
+        layout=QVBoxLayout(dlg);layout.setContentsMargins(16,16,16,16);layout.setSpacing(8)
+        tabs=QTabWidget();layout.addWidget(tabs,1)
+        page=QWidget(); g=QGridLayout(page);g.setContentsMargins(16,16,16,16);g.setSpacing(8);g.setColumnStretch(0,1)
+        labels={}
+        for i,(key,desc) in enumerate([('yt-dlp','영상 추출 엔진'),('FFmpeg','영상 병합 및 변환'),('Deno','JavaScript 실행 환경'),('Downloader','프로그램 본체')]):
+            g.addWidget(QLabel(key+'  /  '+desc),i,0);labels[key]=QLabel();g.addWidget(labels[key],i,1)
+        def refresh():
+            labels['yt-dlp'].setText('설치됨' if engine.ENGINE.exists() else '설치 필요')
+            labels['FFmpeg'].setText('READY' if engine.tool_path('ffmpeg') and engine.tool_path('ffprobe') else '설치 필요')
+            labels['Deno'].setText('READY' if engine.tool_path('deno') else '설치 필요')
+            labels['Downloader'].setText('v'+engine.VERSION)
+        refresh(); timer=QTimer(dlg);timer.timeout.connect(refresh);timer.start(1000);dlg.finished.connect(timer.stop)
+        def act(fn):
+            if self.busy:QMessageBox.information(dlg,'작업 중','현재 작업 종료 후 다시 시도하세요.');return
+            dlg.accept();fn()
+        for i,(label,fn) in enumerate([('엔진 설치 / 업데이트',self.update_engine),('필수 도구 설치',self.install_tools),('업데이트 확인',lambda:self.check_update(False))]):
+            b=QPushButton(label);b.setMinimumHeight(32);b.clicked.connect(lambda checked=False,fn=fn:act(fn));g.addWidget(b,4+i,0,1,2)
+        g.setRowStretch(7,1);tabs.addTab(page,'구성 요소')
+        page=QWidget();f=QFormLayout(page);f.setContentsMargins(16,16,16,16);f.setSpacing(12)
+        folder=QLineEdit(self.folder.text());f.addRow('기본 저장 폴더',folder)
+        quality=QComboBox();quality.addItems(['최고 화질','2160p','1440p','1080p','720p','480p','360p']);quality.setCurrentText(self.quality.currentText());f.addRow('기본 화질',quality)
+        retry=QSpinBox();retry.setRange(0,30);retry.setValue(int(self.cfg.get('retries',10)));f.addRow('다운로드 재시도',retry);tabs.addTab(page,'다운로드')
+        page=QWidget();f=QFormLayout(page);f.setContentsMargins(16,16,16,16);theme=QComboBox();theme.addItems(['Dark','Light']);theme.setCurrentIndex(0 if self.dark.isChecked() else 1);f.addRow('Retro Modern 테마',theme);tabs.addTab(page,'외관')
+        page=QWidget();f=QVBoxLayout(page);f.setContentsMargins(16,16,16,16);auto=QCheckBox('시작할 때 자동 업데이트 확인');auto.setChecked(self.auto.isChecked());f.addWidget(auto)
+        f.addWidget(QLabel('현재 버전: '+engine.VERSION))
+        b=QPushButton('릴리스 / 변경 내역');b.clicked.connect(lambda:webbrowser.open('https://github.com/'+engine.REPO+'/releases'));f.addWidget(b)
+        b=QPushButton('복구 로그 열기')
+        def open_log():
+            path=engine.HOME/'update.log'
+            if path.exists():QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+            else:QMessageBox.information(dlg,'복구 로그','아직 기록된 업데이트 로그가 없습니다.')
+        b.clicked.connect(open_log);f.addWidget(b);f.addStretch();tabs.addTab(page,'업데이트')
+        buttons=QHBoxLayout();buttons.addStretch();save=QPushButton('적용 및 닫기');save.setObjectName('primary');save.setMinimumHeight(32);close=QPushButton('닫기');close.setMinimumHeight(32);buttons.addWidget(save);buttons.addWidget(close);layout.addLayout(buttons)
+        def apply():
+            if self.busy:QMessageBox.information(dlg,'작업 중','현재 작업 종료 후 설정을 적용하세요.');return
+            self.folder.setText(folder.text());self.cfg['retries']=retry.value()
+            if self.quality.findText(quality.currentText())>=0:self.quality.setCurrentText(quality.currentText())
+            self.dark.setChecked(theme.currentText()=='Dark');self.auto.setChecked(auto.isChecked());self.persist_preferences();dlg.accept()
+        save.clicked.connect(apply);close.clicked.connect(dlg.reject);dlg.show()
     def install_tools(self):
         if self.busy:return
         if QMessageBox.question(self,'설치','winget으로 FFmpeg와 Deno를 설치할까요? 설치 후 앱을 다시 시작하세요.')!=QMessageBox.StandardButton.Yes:return
@@ -290,16 +387,21 @@ class Window(QMainWindow):
             elif k=='progress':self.bar.setValue(int(v))
             elif k=='transfer':self.transfer.setText(v)
             elif k=='preview':
-                key,title,info,data=v
-                if key==(self.url.text().strip(),self.quality.currentText(),self.kind.currentText()):
-                    self.preview_key=key;self.title.setText(title);self.info.setText(info)
+                key,x,data=v
+                if key==self.url.text().strip():
+                    self.preview_key=key;self.metadata=x;title=x.get('title') or key;self.title.setText(title);self.title.setToolTip(title);self.set_formats(x)
                     pix=QPixmap()
                     if data and pix.loadFromData(data):
                         self.thumb.setPixmap(pix.scaled(self.thumb.size(),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
             elif k=='row':
-                i,s=v;j,t,_=self.jobs[i];self.jobs[i]=(j,t,s);self.table.item(i,3).setText(s)
+                i,state=v;j,t,_=self.jobs[i];self.jobs[i]=(j,t,state);self.table.item(i,4).setText(state);self.phase.setText(state);self.update_count()
+            elif k=='job_progress':
+                i,pct=v;j=self.jobs[i][0];self.job_progress[j]=pct;self.table.item(i,3).setText(f'{pct:.1f}%')
+            elif k=='file':
+                i,path=v
+                if isinstance(path,str):self.completed_files[self.jobs[i][0]]=path
             elif k=='done':
-                self.set_busy(False);self.status.setText('●  '+v);self.transfer.setText('속도 —  |  남은 시간 —');self.refresh_tools()
+                self.set_busy(False);self.status.setText('●  '+v);self.phase.setText(v);self.transfer.setText('속도 —  |  남은 시간 —');self.refresh_tools()
                 if v.startswith('실패') and self.preview_key is None and self.title.text()=='영상 정보를 불러오는 중…':self.title.setText('정보 확인 실패 — 로그 확인')
             elif k=='update':updates.append(v)
             elif k=='replace':
@@ -311,7 +413,7 @@ class Window(QMainWindow):
             else:self.apply_update(r)
     def save(self):
         engine.HOME.mkdir(parents=True,exist_ok=True)
-        engine.CONFIG.write_text(json.dumps(dict(folder=self.folder.text(),quality=self.quality.currentText(),kind=self.kind.currentText(),retro_dark=self.dark.isChecked(),auto=self.auto.isChecked()),ensure_ascii=False),encoding='utf-8')
+        engine.CONFIG.write_text(json.dumps(dict(folder=self.folder.text(),quality=self.quality.currentText(),kind=self.kind.currentText(),retro_dark=self.dark.isChecked(),auto=self.auto.isChecked(),retries=int(self.cfg.get('retries',10))),ensure_ascii=False),encoding='utf-8')
     def closeEvent(self,event):
         if self.busy and not self.allow_close:
             QMessageBox.information(self,'작업 중','작업이 끝난 뒤 종료하세요. 다운로드는 취소할 수 있습니다.');event.ignore();return

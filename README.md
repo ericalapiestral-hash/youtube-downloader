@@ -1,4 +1,4 @@
-# Downloader 3.0 — Retro Modern
+# Downloader 3.1 — Retro Modern
 
 Windows 10/11 x64용 다중 플랫폼 영상 다운로드 GUI. YouTube, 치지직, SOOP, Twitch, Kick, TikTok, Instagram, X, Vimeo, 네이버 TV 등 yt-dlp가 처리하는 공개 영상 주소를 지원합니다. 다운로드 권한이 있는 콘텐츠에만 사용하세요.
 
@@ -23,3 +23,6 @@ Python 3.12에서 `python -m pip install -r requirements.txt`, `python youtube_d
 
 ## 제한
 [yt-dlp 지원 사이트](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)는 사이트 변경에 따라 실제 작동 여부가 달라집니다. DRM, 비공개, 삭제, 로그인/구독 제한을 우회하지 않습니다. 앱은 코드 서명되지 않았습니다. 실제 사이트별 다운로드는 별도 검증이 필요합니다.
+
+## Retro Modern 3.1
+8px 기반 간격, 작은 창에서는 세로 배치 및 스크롤, Dark/Light 팔레트, 플랫폼 아이콘, 대기열 진행률, 실제 메타데이터 기반 해상도, 실패/취소 항목 재시도, 완료 파일 실행, 별도 도구 및 설정 창을 지원합니다. 진행률은 현재 영상/음원 스트림 기준이며 병합 중에는 후처리 상태가 표시됩니다. 완료 파일은 세션 중 기록된 경로로 실행합니다. Ctrl+L / Ctrl+Enter / F5 / Ctrl+O / Ctrl+, / Ctrl+T / Delete / F1 지원. Windows 고DPI는 Qt 자동 스케일링과 스크롤 레이아웃을 사용합니다.
