@@ -61,7 +61,7 @@ class Window(QMainWindow):
         self.top_layout=QHBoxLayout(); self.top_layout.setSpacing(16); outer.addLayout(self.top_layout)
         self.form=QGroupBox('01  /  다운로드 설정'); g=QGridLayout(self.form); g.setContentsMargins(16,22,16,16); g.setHorizontalSpacing(8); g.setVerticalSpacing(8)
         g.setColumnMinimumWidth(0,76); g.setColumnStretch(1,1); g.setColumnStretch(3,1)
-        self.url=QLineEdit(); self.url.setPlaceholderText('YouTube / 치지직 / SOOP / 기타 영상 URL'); self.url.setClearButtonEnabled(True)
+        self.url=QLineEdit(); self.url.setPlaceholderText('영상 / 다시보기 / 클립 URL'); self.url.setClearButtonEnabled(True)
         self.url.setMinimumWidth(0)
         self.platform=QLabel('플랫폼: —',objectName='muted')
         self.platform.setMinimumHeight(20)
@@ -148,7 +148,7 @@ class Window(QMainWindow):
     def refresh_tools(self):
         states=engine.tool_status(); self.tools.setText('FFmpeg: '+('READY' if states['FFmpeg / FFprobe'] else '설치 필요')+'  |  Deno: '+('READY' if states['Deno'] else '선택 설치'))
     def invalidate_preview(self,*_):
-        self.preview_key=None;self.metadata=None; self.platform.setText('플랫폼: '+engine.platform_for(self.url.text().strip())); self.title.setText('영상 정보 확인 대기'); self.title.setToolTip(''); self.info.setText('재생시간 —  |  용량 —'); self.thumb.setPixmap(QPixmap()); self.thumb.setText('VIDEO PREVIEW')
+        self.preview_key=None;self.metadata=None; self.platform.setText('플랫폼: '+engine.media_label(self.url.text().strip())); self.title.setText('영상 정보 확인 대기'); self.title.setToolTip(''); self.info.setText('재생시간 —  |  용량 —'); self.thumb.setPixmap(QPixmap()); self.thumb.setText('VIDEO PREVIEW')
         old=self.quality.currentText(); self.quality.blockSignals(True);self.quality.clear();self.quality.addItems(['최고 화질','2160p','1440p','1080p','720p','480p','360p']);self.quality.setCurrentText(old);self.quality.blockSignals(False)
     def format_changed(self,*_):
         self.quality.setEnabled(self.kind.currentText()=='MP4' and not self.busy); self.update_meta_label()
@@ -221,9 +221,9 @@ class Window(QMainWindow):
     def redraw(self):
         self.table.setRowCount(len(self.jobs))
         for i,(j,title,status) in enumerate(self.jobs):
-            name=engine.platform_for(j[0])
+            name=engine.platform_for(j[0]); label=engine.media_label(j[0])
             progress=self.job_progress.get(j,0)
-            for col,v in enumerate((f'[{name}] {title}',j[2],j[1] if j[2]=='MP4' else '—',f'{progress:.1f}%',status)):
+            for col,v in enumerate((f'[{label}] {title}',j[2],j[1] if j[2]=='MP4' else '—',f'{progress:.1f}%',status)):
                 item=QTableWidgetItem(v);item.setToolTip(j[0] if col==0 else v)
                 if col==0:item.setIcon(platform_icon(name))
                 else:item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -312,6 +312,7 @@ class Window(QMainWindow):
 
     def media_command(self,u,q,k,d,retries,n,aria,fmt=None,output=None):
         args=engine.base_command(retries,url=u,fragments=n,aria=aria)
+        if engine.is_clip(u):args+=['--force-keyframes-at-cuts']
         args+=['-f',fmt] if fmt else engine.format_args(q,k)
         return args+['--newline','--progress','--progress-delta','0.5','--no-simulate','--print','after_move:__DOWNLOADER_FILE__%(filepath)j','--windows-filenames','-P',str(d),'-o',output or '%(title).160B [%(extractor_key)s-%(id)s].%(ext)s','--',engine.normalize_url(u)]
 
@@ -368,15 +369,15 @@ class Window(QMainWindow):
             aria=self.ensure_aria() if not self.cancel.is_set() else None
             for i,(u,q,k,d) in todo:
                 if self.cancel.is_set():break
-                self.emit('row',(i,'다운로드 중'));self.emit('job_progress',(i,0));self.emit('progress',0);self.emit('log',u)
+                self.emit('row',(i,'다운로드 중'));self.emit('job_progress',(i,0));self.emit('progress',0);self.emit('log',u);self.emit('log','콘텐츠: '+engine.media_label(u))
                 meter=turbo.Meter()
                 host=urlparse(u).hostname or 'unknown'
-                n=turbo.initial_connections(mode,self.speed_history,host,cap,line_mbps)
+                n=1 if engine.is_clip(u) else turbo.initial_connections(mode,self.speed_history,host,cap,line_mbps)
                 self.emit('log',f'가속 모드: {n}개 · HTTP { "Aria2c" if aria else "native" } · HLS/DASH native')
                 try:
                     Path(d).mkdir(parents=True,exist_ok=True)
                     result=None
-                    if parallel and k=='MP4' and n>=4:
+                    if parallel and k=='MP4' and n>=4 and not engine.is_clip(u):
                         try:info=self.inspect_selection(u,q,k)
                         except (OSError,subprocess.TimeoutExpired):info=None
                         ids=turbo.separate_formats(info or {})

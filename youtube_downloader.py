@@ -3,7 +3,7 @@ import ipaddress, hashlib, io, json, os, queue, re, shutil, subprocess, sys, thr
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-VERSION = '3.3.1'
+VERSION = '3.4.0'
 REPO = 'ericalapiestral-hash/youtube-downloader'
 HOME = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'YouTubeDownloader'
 ENGINE = HOME / 'yt-dlp.exe'
@@ -55,11 +55,41 @@ def platform_for(s):
             return name
     return '기타 사이트'
 
+def media_kind(s):
+    if not valid_url(s):return ''
+    u=urlparse(s);p=u.path.lower().rstrip('/');platform=platform_for(s)
+    if platform=='치지직':
+        if re.fullmatch(r'/clips?/[\w-]+',p):return '클립'
+        if re.fullmatch(r'/video/\d+',p):return '다시보기 / VOD'
+    if platform=='SOOP':
+        if p.endswith('/catchstory'):return 'Catch 클립'
+        if re.match(r'/(player|player/station)/\d+',p):return '다시보기 / VOD'
+    if platform=='YouTube':
+        if p.startswith('/clip/'):return '클립'
+        if p.startswith('/shorts/'):return 'Shorts'
+        if p.startswith('/live/'):return '방송 / 다시보기'
+    if platform=='Twitch':
+        if u.hostname=='clips.twitch.tv' or '/clip/' in p:return '클립'
+        if p.startswith('/videos/'):return '다시보기 / VOD'
+    if platform=='Kick':
+        if p.startswith('/clips/') or '/clip/' in p or 'clip=' in u.query:return '클립'
+        if '/videos/' in p:return '다시보기 / VOD'
+    return '영상'
+
+def media_label(s):
+    name=platform_for(s);kind=media_kind(s)
+    return name+(' · '+kind if kind else '')
+
+def is_clip(s):
+    return '클립' in media_kind(s)
+
 def normalize_url(s):
     # The current official SOOP extractor uses the .com VOD hostname.
     if not valid_url(s):
         raise ValueError('유효한 HTTP(S) 영상 주소가 아닙니다.')
     u=urlparse(s)
+    if u.hostname in ('chzzk.naver.com','clip.chzzk.naver.com') and re.fullmatch(r'/clips?/[\w-]+/?',u.path):
+        return 'https://chzzk.naver.com/clips/'+u.path.strip('/').split('/')[-1]
     if u.hostname in ('vod.sooplive.co.kr','vod.afreecatv.com') and re.fullmatch(r'/(?:player|PLAYER/STATION)/\d+/?(?:catchstory/?)?',u.path):
         return urlunparse(u._replace(scheme='https',netloc='vod.sooplive.com'))
     return s
@@ -211,6 +241,13 @@ def base_command(retries=10,url=None,metadata=False,fragments=8,aria=None):
     if not ffdir and not metadata:
         raise RuntimeError('FFmpeg 및 FFprobe 실행 파일을 찾을 수 없습니다. 도구 관리에서 설치 상태를 확인하세요.')
     args=[str(ENGINE),'--ignore-config','--no-playlist','--no-colors','--concat-playlist','multi_video','--retries',str(retries),'--fragment-retries',str(retries),'--abort-on-unavailable-fragments']
+    if url and platform_for(url)=='치지직' and is_clip(url):
+        from clip_support import ensure_plugin
+        args+=['--no-plugin-dirs','--plugin-dirs',str(ensure_plugin(HOME))]
+    if url and is_clip(url):
+        # Respect extractor clip ranges (YouTube clips in particular); avoid split streams/aria.
+        fragments=1
+        aria=None
     if not metadata:
         from turbo import downloader_args
         args+=downloader_args(fragment_count(fragments),aria)

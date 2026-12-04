@@ -88,3 +88,25 @@ class Tests(unittest.TestCase):
                 args=e.base_command(fragments=n)
                 self.assertEqual(args[args.index('--concurrent-fragments')+1],str(n))
             self.assertNotIn('--concurrent-fragments',e.base_command(metadata=True))
+
+    def test_media_kind(self):
+        import youtube_downloader as e
+        for url in ('https://chzzk.naver.com/clips/Ab_C-123','https://youtube.com/clip/Ugkx123','https://clips.twitch.tv/Example','https://vod.sooplive.com/player/123/catchstory'):
+            self.assertTrue(e.is_clip(url),url)
+        self.assertFalse(e.is_clip('https://chzzk.naver.com/video/123'))
+        self.assertIn('다시보기',e.media_kind('https://www.twitch.tv/videos/123'))
+        self.assertEqual(e.normalize_url('https://chzzk.naver.com/clip/Ab_C-123?x=1'),'https://chzzk.naver.com/clips/Ab_C-123')
+        self.assertEqual(e.normalize_url('https://vod.sooplive.co.kr/player/123/catchstory'),'https://vod.sooplive.com/player/123/catchstory')
+    def test_clip_command_and_plugin(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import youtube_downloader as e
+        from clip_support import ensure_plugin,PLUGIN
+        compile(PLUGIN,'chzzk_plugin','exec')
+        with tempfile.TemporaryDirectory() as d, patch.object(e,'HOME',Path(d)), patch.object(e,'ffmpeg_dir',return_value='C:/ffmpeg/bin'),patch.object(e,'tool_path',return_value=None):
+            args=e.base_command(url='https://chzzk.naver.com/clips/ABC',fragments=32,aria='aria2c')
+            self.assertIn('--plugin-dirs',args)
+            self.assertEqual(args[args.index('--concurrent-fragments')+1],'1')
+            self.assertNotIn('aria2c',args)
+            self.assertTrue((ensure_plugin(d)/'chzzk-public-clip'/'yt_dlp_plugins'/'extractor'/'downloader_chzzk.py').is_file())
