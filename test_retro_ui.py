@@ -56,3 +56,13 @@ class RetroUITests(unittest.TestCase):
                     self.assertTrue(json.loads(cfg.read_text(encoding='utf-8'))['retro_dark'])
                 finally:
                     w.close()
+
+    def test_editor_dialog(self):
+        from editor_ui import EditorDialog
+        with tempfile.TemporaryDirectory() as d:
+            dialog=EditorDialog(None,d)
+            try:
+                self.assertFalse(dialog.export_btn.isEnabled())
+                self.assertIn('MP4',[dialog.format.itemText(i) for i in range(dialog.format.count())])
+                self.assertFalse(dialog.fast.isEnabled())
+            finally:dialog.reject()

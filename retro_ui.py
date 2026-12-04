@@ -27,6 +27,8 @@ from concurrent.futures import ThreadPoolExecutor
 import update_service
 import connector_icon
 import thumbnail_support
+import media_edit
+from editor_ui import EditorDialog
 import tempfile
 
 from retro_theme import stylesheet, platform_icon, DARK, LIGHT
@@ -56,7 +58,7 @@ def brand_mark(dark):
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.events=queue.Queue(); self.busy=False; self.cancel=threading.Event(); self.proc=None; self.jobs=[]; self.preview_key=None; self.allow_close=False; self.metadata=None; self.job_progress={}; self.completed_files={}; self.shortcuts=[]; self.tools_dialog=None; self.checking_update=False; self.pending_update=None; self.update_prompt=False; self.engine_checked=False; self.active_procs=set(); self.proc_lock=threading.Lock(); self.speed_history={}; self.aria_attempted=False
+        self.events=queue.Queue(); self.busy=False; self.cancel=threading.Event(); self.proc=None; self.jobs=[]; self.preview_key=None; self.allow_close=False; self.metadata=None; self.job_progress={}; self.completed_files={}; self.shortcuts=[]; self.tools_dialog=None; self.editor_open=False; self.checking_update=False; self.pending_update=None; self.update_prompt=False; self.engine_checked=False; self.active_procs=set(); self.proc_lock=threading.Lock(); self.speed_history={}; self.aria_attempted=False
         try: self.cfg=json.loads(engine.CONFIG.read_text(encoding='utf-8'))
         except (OSError,ValueError): self.cfg={}
         if not isinstance(self.cfg,dict): self.cfg={}
@@ -117,7 +119,7 @@ class Window(QMainWindow):
         row.addWidget(self.button('↑ 위로',lambda:self.move(-1))); row.addWidget(self.button('↓ 아래로',lambda:self.move(1))); row.addWidget(self.button('선택 삭제',self.remove)); row.addWidget(self.button('완료 정리',self.clear_completed)); row.addStretch()
         self.count=QLabel('전체 0개 · 완료 0개',objectName='muted'); row.addWidget(self.count); ql.addLayout(row)
         row2=QHBoxLayout(); row2.setSpacing(8)
-        row2.addWidget(self.button('실패 항목 재시도',self.retry_failed)); row2.addWidget(self.button('완료 파일 실행',self.open_completed,False)); row2.addStretch(); ql.addLayout(row2)
+        row2.addWidget(self.button('실패 항목 재시도',self.retry_failed)); row2.addWidget(self.button('완료 파일 실행',self.open_completed,False)); row2.addWidget(self.button('편집',self.edit_media)); row2.addStretch(); ql.addLayout(row2)
         self.table.cellDoubleClicked.connect(lambda *_:self.open_completed()); outer.addWidget(qbox,2)
         work=QGroupBox('전송 상태'); w=QVBoxLayout(work); w.setContentsMargins(16,22,16,16); w.setSpacing(8)
         progress=QHBoxLayout(); self.phase=QLabel('다운로드 준비 완료',objectName='phase'); progress.addWidget(self.phase,1); self.transfer=QLabel('속도 —  |  남은 시간 —',objectName='muted'); self.transfer.setWordWrap(True); progress.addWidget(self.transfer,1); w.addLayout(progress)
@@ -134,9 +136,9 @@ class Window(QMainWindow):
         self.auto.toggled.connect(self.set_auto_enabled); self.auto.toggled.connect(self.persist_preferences)
         filemenu=self.menuBar().addMenu('파일(&F)'); filemenu.addAction('저장 폴더 열기',self.open_folder); filemenu.addAction('종료',self.close)
         viewmenu=self.menuBar().addMenu('보기(&V)'); viewmenu.addAction('테마 전환',lambda:self.dark.toggle()); viewmenu.addAction('로그 보기',self.toggle_log)
-        toolmenu=self.menuBar().addMenu('도구(&T)'); toolmenu.addAction('도구 및 설정 관리',self.settings); toolmenu.addAction('필수 도구 설치',self.install_tools); toolmenu.addAction('엔진 업데이트',self.update_engine); toolmenu.addAction('프로그램 업데이트',lambda:self.check_update(False))
+        toolmenu=self.menuBar().addMenu('도구(&T)'); toolmenu.addAction('미디어 편집',self.edit_media); toolmenu.addAction('도구 및 설정 관리',self.settings); toolmenu.addAction('필수 도구 설치',self.install_tools); toolmenu.addAction('엔진 업데이트',self.update_engine); toolmenu.addAction('프로그램 업데이트',lambda:self.check_update(False))
         helpmenu=self.menuBar().addMenu('도움말(&H)'); helpmenu.addAction('GitHub Releases',lambda:webbrowser.open('https://github.com/'+engine.REPO+'/releases')); helpmenu.addAction('정보 및 단축키',self.help)
-        for seq,fn in [('Ctrl+L',self.focus_url),('Ctrl+Return',self.add),('F5',self.start),('Ctrl+O',self.open_folder),('Ctrl+,',self.settings),('Ctrl+T',lambda:self.dark.toggle()),('F1',self.help)]:
+        for seq,fn in [('Ctrl+L',self.focus_url),('Ctrl+Return',self.add),('F5',self.start),('Ctrl+O',self.open_folder),('Ctrl+,',self.settings),('Ctrl+E',self.edit_media),('Ctrl+T',lambda:self.dark.toggle()),('F1',self.help)]:
             shortcut=QShortcut(QKeySequence(seq),self); shortcut.activated.connect(fn); self.shortcuts.append(shortcut)
         shortcut=QShortcut(QKeySequence('Delete'),self.table); shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut); shortcut.activated.connect(self.remove); self.shortcuts.append(shortcut)
         self.dark.toggled.connect(self.apply_theme); self.dark.toggled.connect(self.persist_preferences); self.kind.currentTextChanged.connect(self.format_changed); self.quality.currentTextChanged.connect(self.update_meta_label); self.url.textChanged.connect(self.invalidate_preview); self.url.returnPressed.connect(self.preview)
@@ -170,7 +172,7 @@ class Window(QMainWindow):
     def focus_url(self):
         if not self.busy:self.url.setFocus();self.url.selectAll()
     def help(self):
-        QMessageBox.information(self,'Connector / MONO','Ctrl+L URL · Enter 영상 정보 · Ctrl+Enter 대기열 추가\nF5 다운로드 · Ctrl+O 폴더 · Ctrl+, 설정 · Ctrl+T 테마\nDelete 선택 행 삭제 · F1 도움말\n다운로드 권한이 있는 영상에만 사용하세요.')
+        QMessageBox.information(self,'Connector / MONO','Ctrl+L URL · Enter 영상 정보 · Ctrl+Enter 대기열 추가\nF5 다운로드 · Ctrl+O 폴더 · Ctrl+E 편집 · Ctrl+, 설정 · Ctrl+T 테마\nDelete 선택 행 삭제 · F1 도움말\n다운로드 권한이 있는 영상에만 사용하세요.')
     def toggle_log(self):
         self.log.setVisible(self.log.isHidden());self.persist_preferences()
     def refresh_tools(self):
@@ -297,6 +299,51 @@ class Window(QMainWindow):
     def clear_completed(self):
         if self.busy:return
         self.jobs=[x for x in self.jobs if x[2]!='완료'];self.redraw()
+    def edit_media(self):
+        if self.busy or self.editor_open or self.update_prompt:return
+        ffdir=engine.ffmpeg_dir()
+        if not ffdir:
+            QMessageBox.information(self,'미디어 편집','도구 관리에서 FFmpeg / FFprobe를 설치한 뒤 이용하세요.');return
+        source=None
+        i=self.table.currentRow()
+        if 0<=i<len(self.jobs) and self.jobs[i][2]=='완료':
+            j=self.jobs[i][0]
+            try:
+                p=engine.safe_completed_path(self.completed_files.get(j,''),j[3])
+                if p and p.suffix.lower() in media_edit.VIDEO+media_edit.AUDIO:source=p
+            except (OSError,ValueError):pass
+        self.editor_open=True
+        try:
+            dlg=EditorDialog(self,ffdir,source,self.folder.text())
+            accepted=dlg.exec()==QDialog.DialogCode.Accepted
+            data=dlg.result_data
+        finally:self.editor_open=False
+        if not accepted or not data:return
+        def work():
+            dest=data['destination'];dest.parent.mkdir(parents=True,exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix='.connector-edit-',dir=dest.parent) as tmp:
+                temp=Path(tmp)/('export.'+data['fmt'])
+                cmd=media_edit.export_command(ffdir,data['source'],temp,data['start'],data['end'],data['info'],data['fmt'],data['fast'])
+                duration=data['end']-data['start']
+                self.emit('log','미디어 편집: '+str(data['source']))
+                with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS) as p:
+                    with self.proc_lock:self.active_procs.add(p)
+                    try:
+                        if self.cancel.is_set():self.kill(p)
+                        for line in p.stdout:
+                            if line.startswith('out_time_us='):
+                                try:self.emit('progress',min(99,float(line.split('=',1)[1])/1e6/duration*100))
+                                except ValueError:pass
+                            elif '=' not in line:self.emit('log',line.rstrip())
+                        rc=p.wait()
+                    finally:
+                        with self.proc_lock:self.active_procs.discard(p)
+                if self.cancel.is_set():return
+                if rc:raise RuntimeError('FFmpeg 편집 실패 — 로그 확인')
+                output=media_edit.publish(temp,dest,data['source'])
+                self.emit('progress',100);self.emit('log','편집 파일 저장: '+str(output));self.emit('edit_saved',str(output))
+        self.bar.setValue(0);self.launch('미디어 편집 중',work,True)
+
     def open_completed(self):
         i=self.table.currentRow()
         if not 0<=i<len(self.jobs) or self.jobs[i][2]!='완료':
@@ -690,6 +737,9 @@ class Window(QMainWindow):
             elif k=='done':
                 self.set_busy(False);self.status.setText('●  '+v);self.phase.setText(v);self.transfer.setText('속도 —  |  남은 시간 —');self.refresh_tools()
                 if v.startswith('실패') and self.preview_key is None and self.title.text()=='영상 정보를 불러오는 중…':self.title.setText('정보 확인 실패 — 로그 확인')
+            elif k=='edit_saved':
+                answer=QMessageBox.question(self,'편집 완료','편집 파일을 저장했습니다.\n'+v+'\n파일을 열까요?')
+                if answer==QMessageBox.StandardButton.Yes:QDesktopServices.openUrl(QUrl.fromLocalFile(v))
             elif k=='update_found':
                 self.checking_update=False;self.pending_update=v;self.log.appendPlainText('새 버전 발견: '+v['tag'])
             elif k=='update_current':
@@ -706,7 +756,7 @@ class Window(QMainWindow):
                     if self.replace(v):return
                 except Exception as e:
                     Path(v[1]).unlink(missing_ok=True);self.update_log('업데이트 교체 실패: '+str(e));QMessageBox.warning(self,'업데이트 실패',str(e))
-        if self.pending_update and not self.busy and not self.update_prompt:
+        if self.pending_update and not self.busy and not self.update_prompt and not self.editor_open:
             info=self.pending_update;self.pending_update=None;self.apply_update(info)
     def save(self):
         engine.HOME.mkdir(parents=True,exist_ok=True)
