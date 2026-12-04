@@ -76,3 +76,15 @@ class Tests(unittest.TestCase):
             p.with_name('ffprobe.exe').touch()
             with patch.object(e,'tool_candidates',return_value=iter([p])):
                 self.assertEqual(e.ffmpeg_dir(),str(p.parent))
+
+    def test_fragment_modes(self):
+        import youtube_downloader as e
+        from unittest.mock import patch
+        self.assertEqual(e.fragment_count('16'),16)
+        self.assertEqual(e.fragment_count('bad'),8)
+        self.assertEqual(e.fragment_count(99),8)
+        with patch.object(e,'ffmpeg_dir',return_value='C:/ffmpeg/bin'),patch.object(e,'tool_path',return_value=None):
+            for n in (1,4,8,16):
+                args=e.base_command(fragments=n)
+                self.assertEqual(args[args.index('--concurrent-fragments')+1],str(n))
+            self.assertNotIn('--concurrent-fragments',e.base_command(metadata=True))

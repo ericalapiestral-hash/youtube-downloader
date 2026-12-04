@@ -265,14 +265,16 @@ class Window(QMainWindow):
         self.download(todo)
     def download(self,todo):
         retries=int(self.cfg.get('retries',10))
+        fragments=engine.fragment_count(self.cfg.get('fragments',8))
         def work():
             self.ensure_engine(); failures=0
+            self.emit('log',f'병렬 영상 조각 다운로드: {fragments}개 (HLS/DASH)')
             for i,(u,q,k,d) in todo:
                 if self.cancel.is_set():break
                 self.emit('row',(i,'다운로드 중'));self.emit('job_progress',(i,0));self.emit('progress',0);self.emit('log',u)
                 try:
                     Path(d).mkdir(parents=True,exist_ok=True)
-                    cmd=engine.base_command(retries,url=u)+engine.format_args(q,k)+['--newline','--progress','--no-simulate','--print','after_move:__DOWNLOADER_FILE__%(filepath)j','--windows-filenames','-P',d,'-o','%(title).160B [%(extractor_key)s-%(id)s].%(ext)s','--',engine.normalize_url(u)]
+                    cmd=engine.base_command(retries,url=u,fragments=fragments)+engine.format_args(q,k)+['--newline','--progress','--no-simulate','--print','after_move:__DOWNLOADER_FILE__%(filepath)j','--windows-filenames','-P',d,'-o','%(title).160B [%(extractor_key)s-%(id)s].%(ext)s','--',engine.normalize_url(u)]
                     with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS) as p:
                         self.proc=p
                         if self.cancel.is_set():self.kill(p)
@@ -327,7 +329,13 @@ class Window(QMainWindow):
         page=QWidget();f=QFormLayout(page);f.setContentsMargins(16,16,16,16);f.setSpacing(12)
         folder=QLineEdit(self.folder.text());f.addRow('기본 저장 폴더',folder)
         quality=QComboBox();quality.addItems(['최고 화질','2160p','1440p','1080p','720p','480p','360p']);quality.setCurrentText(self.quality.currentText());f.addRow('기본 화질',quality)
-        retry=QSpinBox();retry.setRange(0,30);retry.setValue(int(self.cfg.get('retries',10)));f.addRow('다운로드 재시도',retry);tabs.addTab(page,'다운로드')
+        retry=QSpinBox();retry.setRange(0,30);retry.setValue(int(self.cfg.get('retries',10)));f.addRow('다운로드 재시도',retry)
+        fragments=QComboBox()
+        for label,count in [('안정 모드 · 1개',1),('균형 모드 · 4개',4),('고속 모드 · 8개',8),('최대 성능 · 16개',16)]:fragments.addItem(label,count)
+        fragments.setCurrentIndex(fragments.findData(engine.fragment_count(self.cfg.get('fragments',8))))
+        f.addRow('다운로드 속도 모드',fragments)
+        hint=QLabel('HLS/DASH 조각 영상에 적용됩니다. 서버 오류가 많으면 낮은 모드를 선택하세요.');hint.setWordWrap(True);f.addRow(hint)
+        tabs.addTab(page,'다운로드')
         page=QWidget();f=QFormLayout(page);f.setContentsMargins(16,16,16,16);theme=QComboBox();theme.addItems(['Dark','Light']);theme.setCurrentIndex(0 if self.dark.isChecked() else 1);f.addRow('Retro Modern 테마',theme);tabs.addTab(page,'외관')
         page=QWidget();f=QVBoxLayout(page);f.setContentsMargins(16,16,16,16);auto=QCheckBox('시작할 때 자동 업데이트 확인');auto.setChecked(self.auto.isChecked());f.addWidget(auto)
         f.addWidget(QLabel('현재 버전: '+engine.VERSION))
@@ -341,7 +349,7 @@ class Window(QMainWindow):
         buttons=QHBoxLayout();buttons.addStretch();save=QPushButton('적용 및 닫기');save.setObjectName('primary');save.setMinimumHeight(32);close=QPushButton('닫기');close.setMinimumHeight(32);buttons.addWidget(save);buttons.addWidget(close);layout.addLayout(buttons)
         def apply():
             if self.busy:QMessageBox.information(dlg,'작업 중','현재 작업 종료 후 설정을 적용하세요.');return
-            self.folder.setText(folder.text());self.cfg['retries']=retry.value()
+            self.folder.setText(folder.text());self.cfg['retries']=retry.value();self.cfg['fragments']=fragments.currentData()
             if self.quality.findText(quality.currentText())>=0:self.quality.setCurrentText(quality.currentText())
             self.dark.setChecked(theme.currentText()=='Dark');self.auto.setChecked(auto.isChecked());self.persist_preferences();dlg.accept()
         save.clicked.connect(apply);close.clicked.connect(dlg.reject);dlg.show()
@@ -474,7 +482,7 @@ class Window(QMainWindow):
             info=self.pending_update;self.pending_update=None;self.apply_update(info)
     def save(self):
         engine.HOME.mkdir(parents=True,exist_ok=True)
-        engine.CONFIG.write_text(json.dumps(dict(folder=self.folder.text(),quality=self.quality.currentText(),kind=self.kind.currentText(),retro_dark=self.dark.isChecked(),auto=self.auto.isChecked(),retries=int(self.cfg.get('retries',10))),ensure_ascii=False),encoding='utf-8')
+        engine.CONFIG.write_text(json.dumps(dict(folder=self.folder.text(),quality=self.quality.currentText(),kind=self.kind.currentText(),retro_dark=self.dark.isChecked(),auto=self.auto.isChecked(),retries=int(self.cfg.get('retries',10)),fragments=engine.fragment_count(self.cfg.get('fragments',8))),ensure_ascii=False),encoding='utf-8')
     def closeEvent(self,event):
         if self.busy and not self.allow_close:
             QMessageBox.information(self,'작업 중','작업이 끝난 뒤 종료하세요. 다운로드는 취소할 수 있습니다.');event.ignore();return

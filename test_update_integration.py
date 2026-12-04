@@ -20,7 +20,11 @@ def run(exe):
             ready=root/('ready-'+str(broken));ack=root/('ack-'+str(broken))
             p=updater.launch_helper(updater.script_for(old,new,0,ready,log,ack,digest(new),True),root)
             rc=p.wait(timeout=180)
-            assert (rc!=0 if broken else rc==0), (rc,log.read_text(encoding='utf-8-sig',errors='replace'))
+            details=log.read_text(encoding='utf-8-sig',errors='replace') if log.exists() else 'No transaction log'
+            helper=root/'update-helper.log'
+            if helper.exists():print(helper.read_text(encoding='utf-8',errors='replace'))
+            print(details)
+            assert (rc!=0 if broken else rc==0), (rc,details)
             assert digest(old)==original
         data=log.read_text(encoding='utf-8-sig',errors='replace')
         assert 'SUCCESS' in data and 'ROLLBACK: previous executable restored.' in data,data

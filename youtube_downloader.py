@@ -3,7 +3,7 @@ import ipaddress, hashlib, io, json, os, queue, re, shutil, subprocess, sys, thr
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-VERSION = '3.2.0'
+VERSION = '3.2.1'
 REPO = 'ericalapiestral-hash/youtube-downloader'
 HOME = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'YouTubeDownloader'
 ENGINE = HOME / 'yt-dlp.exe'
@@ -200,12 +200,18 @@ def tool_status():
 def winget_no_upgrade(returncode):
     return (returncode & 0xffffffff)==0x8A15002B
 
-def base_command(retries=10,url=None,metadata=False):
+def fragment_count(value):
+    try:n=int(value)
+    except (ValueError,TypeError):return 8
+    return n if n in (1,4,8,16) else 8
+
+def base_command(retries=10,url=None,metadata=False,fragments=8):
     deno=tool_path('deno')
     ffdir=ffmpeg_dir()
     if not ffdir and not metadata:
         raise RuntimeError('FFmpeg 및 FFprobe 실행 파일을 찾을 수 없습니다. 도구 관리에서 설치 상태를 확인하세요.')
     args=[str(ENGINE),'--ignore-config','--no-playlist','--no-colors','--concat-playlist','multi_video','--retries',str(retries),'--fragment-retries',str(retries),'--abort-on-unavailable-fragments']
+    if not metadata:args+=['--downloader','native','--concurrent-fragments',str(fragment_count(fragments))]
     if ffdir:args+=['--ffmpeg-location',ffdir]
     if deno:args+=['--js-runtimes','deno:'+deno]
     return args

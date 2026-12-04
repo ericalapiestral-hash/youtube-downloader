@@ -47,8 +47,9 @@ function Start-App([bool]$rollback) {
     $env:YTD_UPDATE_SKIP='1'
     if ($rollback) { Remove-Item Env:YTD_UPDATE_READY -ErrorAction SilentlyContinue }
     else { $env:YTD_UPDATE_READY=$ready }
-    if ($test) { return Start-Process -FilePath $old -WorkingDirectory (Split-Path -Parent $old) -ArgumentList '--smoke-test' -PassThru }
-    return Start-Process -FilePath $old -WorkingDirectory (Split-Path -Parent $old) -PassThru
+    if ($test) { $proc = Start-Process -FilePath $old -WorkingDirectory (Split-Path -Parent $old) -ArgumentList '--smoke-test' -PassThru }
+    else { $proc = Start-Process -FilePath $old -WorkingDirectory (Split-Path -Parent $old) -PassThru }
+    return $proc
 }
 try {
     $lock=[System.IO.File]::Open($old+'.update.lock','OpenOrCreate','ReadWrite','None')
@@ -58,7 +59,7 @@ try {
     Write-Log 'Helper ready; waiting for application exit.'
     if ($parentId -gt 0) {
         $p=Get-Process -Id $parentId -ErrorAction SilentlyContinue
-        if ($p -and !$p.WaitForExit(60000)) {throw 'Old application did not exit.'}
+        if ($p -and (-not $p.WaitForExit(60000))) {throw 'Old application did not exit.'}
     }
     # Renaming the old executable may require waiting for the onefile parent to release it.
     Move-Retry $old $bak
@@ -83,7 +84,7 @@ try {
     $why=$_.Exception.Message
     Write-Log ("FAILED: "+$why)
     try {
-        if ($child -and !$child.HasExited) {
+        if ($child -and (-not $child.HasExited)) {
             & taskkill.exe /PID $child.Id /T /F | Out-Null
             $child.WaitForExit(15000) | Out-Null
         }
@@ -112,15 +113,17 @@ try {
 }
 '''
 
-def launch_helper(script,cwd):
+def launch_helper(script,cwd,diagnostic=None):
     encoded=base64.b64encode(script.encode('utf-16le')).decode('ascii')
     powershell=Path(os.environ.get('SystemRoot',r'C:\Windows'))/'System32'/'WindowsPowerShell'/'v1.0'/'powershell.exe'
     if sys.platform=='win32':
         import ctypes
         ctypes.windll.kernel32.SetDllDirectoryW(None)
     try:
-        return subprocess.Popen([str(powershell),'-NoProfile','-NonInteractive','-EncodedCommand',encoded],cwd=str(cwd),env=clean_environment(),
-            creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'DETACHED_PROCESS',0))
+        diagnostic=Path(diagnostic or Path(cwd)/'update-helper.log')
+        with diagnostic.open('ab') as output:
+            return subprocess.Popen([str(powershell),'-NoProfile','-NonInteractive','-EncodedCommand',encoded],cwd=str(cwd),env=clean_environment(),stdin=subprocess.DEVNULL,stdout=output,stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     finally:
         if sys.platform=='win32' and getattr(sys,'frozen',False):
             ctypes.windll.kernel32.SetDllDirectoryW(str(sys._MEIPASS))
@@ -130,7 +133,7 @@ def begin_update(old,new,home,pid=None,digest=None):
     home.mkdir(parents=True,exist_ok=True)
     token=uuid.uuid4().hex
     ready=home/('ready-'+token);ack=home/('ack-'+token)
-    process=launch_helper(script_for(old,new,os.getpid() if pid is None else pid,ready,home/'update.log',ack,digest),old.parent)
+    process=launch_helper(script_for(old,new,os.getpid() if pid is None else pid,ready,home/'update.log',ack,digest),old.parent,home/'update-helper.log')
     deadline=time.monotonic()+12
     while time.monotonic()<deadline:
         if ack.exists():return
