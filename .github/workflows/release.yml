@@ -30,6 +30,16 @@ jobs:
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag does not match VERSION' }
           "version=$version" >> $env:GITHUB_OUTPUT
       - run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name YouTubeDownloader youtube_downloader.py
+      - name: Smoke test packaged Windows executable
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'ytd-smoke'
+          New-Item -ItemType Directory -Path $env:LOCALAPPDATA -Force | Out-Null
+          $env:YTD_UPDATE_READY = Join-Path $env:LOCALAPPDATA 'ready'
+          $p = Start-Process -FilePath (Resolve-Path dist/YouTubeDownloader.exe) -ArgumentList '--smoke-test' -PassThru
+          if (-not $p.WaitForExit(90000)) { Stop-Process -Id $p.Id -Force; throw 'Packaged app startup timed out' }
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $env:YTD_UPDATE_READY)) { throw "Packaged app failed to start: $($p.ExitCode)" }
       - name: Generate checksum
         shell: pwsh
         run: |
