@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QLineEdit, QPushButton,
     QComboBox, QCheckBox, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox,
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QPlainTextEdit,
-    QProgressBar, QFileDialog, QMessageBox, QStyle, QSizePolicy, QScrollArea, QDialog, QTabWidget, QSpinBox, QFormLayout
+    QProgressBar, QFileDialog, QMessageBox, QStyle, QSizePolicy, QScrollArea, QDialog, QTabWidget, QSpinBox, QFormLayout, QMenu
 )
 import youtube_downloader as engine
 import updater
@@ -59,6 +59,14 @@ def brand_mark(dark):
     mark=source.copy(bounds[0],bounds[1],bounds[2]-bounds[0]+1,bounds[3]-bounds[1]+1)
     return QPixmap.fromImage(mark).scaled(44,44,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation)
 
+def hamburger_icon(dark):
+    pix=QPixmap(24,24);pix.fill(Qt.GlobalColor.transparent)
+    painter=QPainter(pix);painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen=QPen(QColor('#F4F4F5' if dark else '#1B1C20'),2)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap);painter.setPen(pen)
+    for y in (6,12,18):painter.drawLine(4,y,20,y)
+    painter.end();return QIcon(pix)
+
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -75,18 +83,16 @@ class Window(QMainWindow):
         central=QWidget(); self.setCentralWidget(central)
         root=QVBoxLayout(central); root.setContentsMargins(0,0,0,0); root.setSpacing(0)
         self.scroll=QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.workspace_nav=QFrame(objectName='commandBar');nav=QHBoxLayout(self.workspace_nav);nav.setContentsMargins(20,10,20,10);nav.setSpacing(8)
-        self.extract_nav=self.button('영상 추출  /  Extract',lambda:self.url.setFocus(),False);self.extract_nav.setObjectName('primary');nav.addWidget(self.extract_nav,1)
-        self.studio_nav=self.button('영상 편집  /  Studio',lambda:self.edit_media(),False);nav.addWidget(self.studio_nav,1)
-        self.subtitle_nav=self.button('자막 편집  /  Subtitle',self.edit_subtitles,False);nav.addWidget(self.subtitle_nav,1);root.addWidget(self.workspace_nav)
         root.addWidget(self.scroll,1)
         content=QWidget(); self.scroll.setWidget(content)
-        outer=QVBoxLayout(content); outer.setContentsMargins(20,20,20,20); outer.setSpacing(16)
+        outer=QVBoxLayout(content); outer.setContentsMargins(20,4,20,20); outer.setSpacing(16)
         banner=QFrame(objectName='banner'); h=QHBoxLayout(banner); h.setContentsMargins(20,18,20,18); h.setSpacing(16)
+        self.menu_btn=QPushButton(objectName='hamburger');self.menu_btn.setFixedSize(44,44);self.menu_btn.setIconSize(QSize(24,24));self.menu_btn.setToolTip('작업 공간 및 메뉴 (Alt+M)');self.menu_btn.setAccessibleName('작업 공간 메뉴');h.addWidget(self.menu_btn)
         self.brand_icon=QLabel(alignment=Qt.AlignmentFlag.AlignCenter);self.brand_icon.setFixedSize(56,56);h.addWidget(self.brand_icon)
         brand=QVBoxLayout(); brand.setSpacing(4)
-        brand.addWidget(QLabel('Connector',objectName='brand')); brand.addWidget(QLabel('MEDIA WORKSPACE  /  MONO',objectName='subtitle')); h.addLayout(brand,1)
-        h.addWidget(QLabel('v'+engine.VERSION+'\nMONO EDITION',objectName='version',alignment=Qt.AlignmentFlag.AlignRight)); outer.addWidget(banner)
+        brand.addWidget(QLabel('Connector',objectName='brand')); brand.addWidget(QLabel('영상 추출  /  EXTRACT',objectName='subtitle')); h.addLayout(brand,1)
+        h.addWidget(QLabel('v'+engine.VERSION+'\nMONO EDITION',objectName='version',alignment=Qt.AlignmentFlag.AlignRight))
+        header=QWidget();header_layout=QVBoxLayout(header);header_layout.setContentsMargins(20,16,20,8);header_layout.addWidget(banner);root.insertWidget(0,header)
         self.top_layout=QHBoxLayout(); self.top_layout.setSpacing(16); outer.addLayout(self.top_layout)
         self.form=QGroupBox('다운로드 설정'); g=QGridLayout(self.form); g.setContentsMargins(16,22,16,16); g.setHorizontalSpacing(8); g.setVerticalSpacing(8)
         g.setColumnMinimumWidth(0,76); g.setColumnStretch(1,1); g.setColumnStretch(3,1)
@@ -127,7 +133,7 @@ class Window(QMainWindow):
         row.addWidget(self.button('↑ 위로',lambda:self.move(-1))); row.addWidget(self.button('↓ 아래로',lambda:self.move(1))); row.addWidget(self.button('선택 삭제',self.remove)); row.addWidget(self.button('완료 정리',self.clear_completed)); row.addStretch()
         self.count=QLabel('전체 0개 · 완료 0개',objectName='muted'); row.addWidget(self.count); ql.addLayout(row)
         row2=QHBoxLayout(); row2.setSpacing(8)
-        row2.addWidget(self.button('실패 항목 재시도',self.retry_failed)); row2.addWidget(self.button('완료 파일 실행',self.open_completed,False)); row2.addWidget(self.button('Studio 편집',lambda:self.edit_media()));row2.addWidget(self.button('자막 편집',self.edit_subtitles)); row2.addStretch(); ql.addLayout(row2)
+        row2.addWidget(self.button('실패 항목 재시도',self.retry_failed)); row2.addWidget(self.button('완료 파일 실행',self.open_completed,False)); row2.addStretch(); ql.addLayout(row2)
         self.table.cellDoubleClicked.connect(lambda *_:self.open_completed()); outer.addWidget(qbox,2)
         work=QGroupBox('전송 상태'); w=QVBoxLayout(work); w.setContentsMargins(16,22,16,16); w.setSpacing(8)
         progress=QHBoxLayout(); self.phase=QLabel('다운로드 준비 완료',objectName='phase'); progress.addWidget(self.phase,1); self.transfer=QLabel('속도 —  |  남은 시간 —',objectName='muted'); self.transfer.setWordWrap(True); progress.addWidget(self.transfer,1); w.addLayout(progress)
@@ -142,12 +148,29 @@ class Window(QMainWindow):
         self.auto=QCheckBox('자동 업데이트'); self.auto.setChecked(bool(self.cfg.get('auto',True))); self.auto_enabled=self.auto.isChecked(); sl.addWidget(self.auto)
         self.dark=QCheckBox('다크 모드'); self.dark.setChecked(bool(self.cfg.get('retro_dark',True))); sl.addWidget(self.dark); root.addWidget(status)
         self.auto.toggled.connect(self.set_auto_enabled); self.auto.toggled.connect(self.persist_preferences)
-        filemenu=self.menuBar().addMenu('파일(&F)'); filemenu.addAction('저장 폴더 열기',self.open_folder); filemenu.addAction('종료',self.close)
-        viewmenu=self.menuBar().addMenu('보기(&V)'); viewmenu.addAction('테마 전환',lambda:self.dark.toggle()); viewmenu.addAction('로그 보기',self.toggle_log)
-        workspace=self.menuBar().addMenu('작업 공간(&W)');workspace.addAction('영상 추출',self.focus_url);workspace.addAction('Connector Studio',lambda:self.edit_media());workspace.addAction('자막 편집',self.edit_subtitles)
-        toolmenu=self.menuBar().addMenu('도구(&T)');toolmenu.addAction('빠른 자르기 / 변환',lambda:self.edit_media(True)); toolmenu.addAction('도구 및 설정 관리',self.settings); toolmenu.addAction('필수 도구 설치',self.install_tools); toolmenu.addAction('엔진 업데이트',self.update_engine); toolmenu.addAction('프로그램 업데이트',lambda:self.check_update(False))
-        helpmenu=self.menuBar().addMenu('도움말(&H)'); helpmenu.addAction('GitHub Releases',lambda:webbrowser.open('https://github.com/'+engine.REPO+'/releases')); helpmenu.addAction('정보 및 단축키',self.help)
-        for seq,fn in [('Ctrl+L',self.focus_url),('Ctrl+Return',self.add),('F5',self.start),('Ctrl+O',self.open_folder),('Ctrl+,',self.settings),('Ctrl+E',lambda:self.edit_media()),('Ctrl+J',self.edit_subtitles),('Ctrl+T',lambda:self.dark.toggle()),('F1',self.help)]:
+        self.workspace_menu=QMenu(self.menu_btn);self.workspace_menu.setObjectName('workspaceMenu');self.workspace_menu.setMinimumWidth(244)
+        self.extract_action=self.workspace_menu.addAction('영상 추출  /  Extract',self.focus_url)
+        self.extract_action.setCheckable(True);self.extract_action.setChecked(True)
+        self.studio_action=self.workspace_menu.addAction('영상 편집  /  Studio',lambda:self.edit_media())
+        self.subtitle_action=self.workspace_menu.addAction('자막 편집  /  Subtitle',self.edit_subtitles)
+        self.workspace_menu.addSeparator()
+        self.quick_action=self.workspace_menu.addAction('빠른 자르기 / 변환',lambda:self.edit_media(True))
+        self.workspace_menu.addAction('저장 폴더 열기',self.open_folder)
+        self.workspace_menu.addAction('로그 보기',self.toggle_log)
+        self.workspace_menu.addSeparator()
+        tools=self.workspace_menu.addMenu('도구 및 설정')
+        tools.addAction('도구 및 설정 관리',self.settings)
+        tools.addAction('필수 도구 설치',self.install_tools)
+        tools.addAction('엔진 업데이트',self.update_engine)
+        tools.addAction('프로그램 업데이트',lambda:self.check_update(False))
+        self.workspace_menu.addAction('테마 전환',lambda:self.dark.toggle())
+        helpmenu=self.workspace_menu.addMenu('도움말')
+        helpmenu.addAction('GitHub Releases',lambda:webbrowser.open('https://github.com/'+engine.REPO+'/releases'))
+        helpmenu.addAction('정보 및 단축키',self.help)
+        self.workspace_menu.addSeparator();self.workspace_menu.addAction('종료',self.close)
+        self.workspace_menu.aboutToShow.connect(self.prepare_workspace_menu)
+        self.menu_btn.setMenu(self.workspace_menu)
+        for seq,fn in [('Alt+M',self.menu_btn.showMenu),('Ctrl+L',self.focus_url),('Ctrl+Return',self.add),('F5',self.start),('Ctrl+O',self.open_folder),('Ctrl+,',self.settings),('Ctrl+E',lambda:self.edit_media()),('Ctrl+J',self.edit_subtitles),('Ctrl+T',lambda:self.dark.toggle()),('F1',self.help)]:
             shortcut=QShortcut(QKeySequence(seq),self); shortcut.activated.connect(fn); self.shortcuts.append(shortcut)
         shortcut=QShortcut(QKeySequence('Delete'),self.table); shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut); shortcut.activated.connect(self.remove); self.shortcuts.append(shortcut)
         self.dark.toggled.connect(self.apply_theme); self.dark.toggled.connect(self.persist_preferences); self.kind.currentTextChanged.connect(self.format_changed); self.quality.currentTextChanged.connect(self.update_meta_label); self.url.textChanged.connect(self.invalidate_preview); self.url.returnPressed.connect(self.preview)
@@ -160,11 +183,14 @@ class Window(QMainWindow):
         b=QPushButton(label); b.setMinimumHeight(36); b.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Fixed); b.clicked.connect(fn)
         if lock: self.actions.append(b)
         return b
+    def prepare_workspace_menu(self):
+        self.extract_action.setChecked(True)
+        for action in (self.studio_action,self.subtitle_action,self.quick_action):action.setEnabled(not self.busy and not self.editor_open and not self.update_prompt)
     def apply_theme(self,*_):
         dark=self.dark.isChecked()
         QApplication.instance().setStyleSheet(stylesheet(dark))
         if dark not in self.brand_marks:self.brand_marks[dark]=brand_mark(dark)
-        self.brand_icon.setPixmap(self.brand_marks[dark])
+        self.brand_icon.setPixmap(self.brand_marks[dark]);self.menu_btn.setIcon(hamburger_icon(dark))
         self.update_count()
         for i,(_,_,state) in enumerate(self.jobs):self.style_status(i,state)
     def resizeEvent(self,event):
@@ -181,7 +207,7 @@ class Window(QMainWindow):
     def focus_url(self):
         if not self.busy:self.url.setFocus();self.url.selectAll()
     def help(self):
-        QMessageBox.information(self,'Connector / MONO','Ctrl+L URL · Enter 영상 정보 · Ctrl+Enter 대기열 추가\nF5 다운로드 · Ctrl+O 폴더 · Ctrl+E 편집 · Ctrl+J 자막 · Ctrl+, 설정 · Ctrl+T 테마\nDelete 선택 행 삭제 · F1 도움말\n다운로드 권한이 있는 영상에만 사용하세요.')
+        QMessageBox.information(self,'Connector / MONO','Alt+M 메뉴 · Ctrl+L URL · Enter 영상 정보 · Ctrl+Enter 대기열 추가\nF5 다운로드 · Ctrl+O 폴더 · Ctrl+E 편집 · Ctrl+J 자막 · Ctrl+, 설정 · Ctrl+T 테마\nDelete 선택 행 삭제 · F1 도움말\n다운로드 권한이 있는 영상에만 사용하세요.')
     def toggle_log(self):
         self.log.setVisible(self.log.isHidden());self.persist_preferences()
     def refresh_tools(self):

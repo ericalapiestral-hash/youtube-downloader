@@ -71,3 +71,6 @@ Pin PySide6 6.8.3 to avoid unbounded Qt dependency changes. Explicitly release t
 
 ## 4.1.0 Connector Workspace
 상단 Extract / Studio / Subtitle 메뉴로 작업 공간을 분리합니다. Subtitle은 독립 대화창으로 열리며 기존 완료 영상을 선택하거나 로컬 파일을 불러옵니다. UTF-8/UTF-16 자막 불러오기, Unicode 텍스트와 시작·종료 싱크 직접 편집, SRT/ASS/VTT 저장, 설치 글꼴·크기·색·외곽선·위치 설정, MP4 자막 합성 및 MKV 선택형 ASS 자막을 지원합니다. ASS 가져오기는 텍스트/시간 중심이며 개별 스타일은 보존하지 않습니다. 미리보기는 영상 아래 활성 자막 텍스트를 표시하고 실제 합성은 FFmpeg libass로 수행합니다. 음성 인식 및 자동 번역은 포함하지 않습니다. 원본과 기존 파일은 덮어쓰지 않습니다.
+
+## 4.1.1 Compact navigation
+기본 화면은 영상 추출입니다. 상단 좌측의 세 줄 햄버거 아이콘 또는 Alt+M을 눌러 Extract, Studio, Subtitle을 선택합니다. 기존 상단 작업 공간 버튼과 메뉴 바를 제거하고 도구/설정/보기/도움말을 햄버거 메뉴에 통합했습니다. Studio/Subtitle은 기존 독립 작업 창으로 열리며 닫으면 추출 화면으로 돌아옵니다. 작업 중 편집 진입은 비활성화됩니다. 다운로드 및 편집 엔진 변경 없음.

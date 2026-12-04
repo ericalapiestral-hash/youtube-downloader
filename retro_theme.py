@@ -38,6 +38,13 @@ def stylesheet(dark):
     QPushButton:pressed {{ background:{c['pressed']}; }}
     QPushButton:focus {{ border:1px solid {c['focus']}; }}
     QPushButton:disabled,QPushButton#primary:disabled,QPushButton#secondary:disabled {{ color:{c['dim']}; background:{c['disabled']}; border:1px solid {c['border']}; }}
+    QPushButton#hamburger {{ background:transparent; border:1px solid transparent; border-radius:8px; padding:0; }}
+    QPushButton#hamburger:hover {{ background:{c['hover']}; border-color:{c['border']}; }}
+    QPushButton#hamburger:focus {{ border-color:{c['focus']}; }}
+    QPushButton#hamburger::menu-indicator {{ image:none; width:0; }}
+    QMenu#workspaceMenu {{ padding:6px; border-radius:8px; }}
+    QMenu#workspaceMenu::item {{ padding:10px 22px 10px 28px; border-radius:5px; }}
+    QMenu#workspaceMenu::separator {{ height:1px; background:{c['border']}; margin:5px 7px; }}
     QPushButton#secondary {{ background:{c['button']}; border:1px solid {c['focus']}; font-weight:600; }}
     QPushButton#secondary:hover {{ background:{c['hover']}; }}
     QPushButton#primary {{ color:{c['onaccent']}; background:{c['accent']}; border:1px solid {c['accent']}; font-weight:700; }}
