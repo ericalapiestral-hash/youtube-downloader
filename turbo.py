@@ -38,7 +38,7 @@ def profile_policy(profile):
 def throughput_target(line_mbps):
     return min(9e6,max(0,float(line_mbps))*1e6/8*.92)
 
-def downloader_args(n,aria=None,profile='generic'):
+def downloader_args(n,aria=None,profile='generic',cache_mib=64):
     n=max(1,min(32,int(n)))
     if not profile_policy(profile)['aria']:aria=None
     if profile=='clip':n=1
@@ -50,7 +50,7 @@ def downloader_args(n,aria=None,profile='generic'):
         # same tested replay configuration for the other platforms.
         split_size='2M' if profile=='youtube' else '4M'
         args+=['--downloader',str(aria),'--downloader','dash,m3u8:native',
-               '--downloader-args',f'aria2c:--max-connection-per-server={x} --split={x} --min-split-size={split_size} --disk-cache=64M --file-allocation=none --max-tries=2 --retry-wait=5 --summary-interval=1 --console-log-level=warn']
+               '--downloader-args',f'aria2c:--max-connection-per-server={x} --split={x} --min-split-size={split_size} --disk-cache={max(4,min(64,int(cache_mib)))}M --file-allocation=none --max-tries=2 --retry-wait=5 --summary-interval=1 --console-log-level=warn']
     else:args+=['--downloader','native']
     return args
 
@@ -61,7 +61,7 @@ def speed_bytes(line):
     return float(m.group(1))*(1024 if 'i' in unit else 1000)**power if power is not None else None
 
 def throttle(line):
-    return bool(re.search(r'\b429\b|too many requests|rate.limit|retry.after',line,re.I))
+    return bool(re.search(r'(?:HTTP(?:\s+Error|/\d(?:\.\d+)?)?|status(?:\s+code)?)[\s:=]+429\b|too many requests|rate.limit(?:ed|ing| exceeded)|retry-after:',line,re.I))
 def transient(line):
     return throttle(line) or bool(re.search(r'\b(?:408|500|502|503|504)\b|timed? out|connection (?:reset|refused|aborted)|unable to download fragment',line,re.I))
 def lower(n):
@@ -70,6 +70,11 @@ def lower(n):
 class Meter:
     def __init__(self):
         self.lock=threading.Lock();self.latest={};self.peak=0;self.last_time=None;self.last_total=0;self.weighted_sum=0;self.weight=0
+        self.percent = {}
+    def split_progress(self,stream,value):
+        with self.lock:
+            self.percent[stream]=value
+            return sum(self.percent.values())/2
     def sample(self,stream,line):
         value=speed_bytes(line)
         if value is None:return None

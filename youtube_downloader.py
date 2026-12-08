@@ -3,7 +3,7 @@ import ipaddress, hashlib, io, json, os, queue, re, shutil, subprocess, sys, thr
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-VERSION = '4.1.3'
+VERSION = '4.2.0'
 REPO = 'ericalapiestral-hash/youtube-downloader'
 HOME = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'YouTubeDownloader'
 ENGINE = HOME / 'yt-dlp.exe'
@@ -259,7 +259,7 @@ def fragment_count(value):
     except (ValueError,TypeError):return 8
     return n if n in (1,2,4,8,16,32) else 8
 
-def base_command(retries=10,url=None,metadata=False,fragments=8,aria=None):
+def base_command(retries=10,url=None,metadata=False,fragments=8,aria=None,cache_mib=64):
     deno=tool_path('deno')
     ffdir=ffmpeg_dir()
     if not ffdir and not metadata:
@@ -274,7 +274,7 @@ def base_command(retries=10,url=None,metadata=False,fragments=8,aria=None):
         aria=None
     if not metadata:
         from turbo import downloader_args, profile_for
-        args+=downloader_args(fragment_count(fragments),aria,profile_for(platform_for(url or ''),is_clip(url or '')))
+        args+=downloader_args(fragment_count(fragments),aria,profile_for(platform_for(url or ''),is_clip(url or '')),cache_mib)
     if ffdir:args+=['--ffmpeg-location',ffdir]
     if deno:args+=['--js-runtimes','deno:'+deno]
     return args

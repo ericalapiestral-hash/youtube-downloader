@@ -1,5 +1,6 @@
 """Retro Modern: a Qt desktop interface for the existing download engine."""
 import base64
+from contextlib import contextmanager
 import json
 import os
 import queue
@@ -26,6 +27,8 @@ import turbo
 from urllib.parse import urlparse
 from concurrent.futures import ThreadPoolExecutor
 import update_service
+import download_queue
+import lossless
 import connector_icon
 import thumbnail_support
 import media_edit
@@ -73,6 +76,9 @@ class Window(QMainWindow):
         super().__init__()
         self.events=queue.Queue(); self.busy=False; self.cancel=threading.Event(); self.proc=None; self.jobs=[]; self.preview_key=None; self.allow_close=False; self.metadata=None; self.job_progress={}; self.completed_files={}; self.shortcuts=[]; self.tools_dialog=None; self.editor_open=False; self.checking_update=False; self.pending_update=None; self.update_prompt=False; self.engine_checked=False; self.active_procs=set(); self.proc_lock=threading.Lock(); self.speed_history={}; self.aria_attempted=False
         self.single_transfer_until = {}
+        self.batch = None
+        self.completed_count = 0
+        self.rate_limited = threading.Event()
         try: self.cfg=json.loads(engine.CONFIG.read_text(encoding='utf-8'))
         except (OSError,ValueError): self.cfg={}
         if not isinstance(self.cfg,dict): self.cfg={}
@@ -157,6 +163,7 @@ class Window(QMainWindow):
         self.subtitle_action=self.workspace_menu.addAction('자막 편집  /  Subtitle',self.edit_subtitles)
         self.workspace_menu.addSeparator()
         self.quick_action=self.workspace_menu.addAction('빠른 자르기 / 변환',lambda:self.edit_media(True))
+        self.compress_action=self.workspace_menu.addAction('영상 무손실 압축…',self.compress_media)
         self.workspace_menu.addAction('저장 폴더 열기',self.open_folder)
         self.workspace_menu.addAction('로그 보기',self.toggle_log)
         self.workspace_menu.addSeparator()
@@ -187,7 +194,7 @@ class Window(QMainWindow):
         return b
     def prepare_workspace_menu(self):
         self.extract_action.setChecked(True)
-        for action in (self.studio_action,self.subtitle_action,self.quick_action):action.setEnabled(not self.busy and not self.editor_open and not self.update_prompt)
+        for action in (self.studio_action,self.subtitle_action,self.quick_action,self.compress_action):action.setEnabled(not self.busy and not self.editor_open and not self.update_prompt)
     def apply_theme(self,*_):
         dark=self.dark.isChecked()
         QApplication.instance().setStyleSheet(stylesheet(dark))
@@ -269,7 +276,9 @@ class Window(QMainWindow):
         if self.busy:return False
         self.cancel.clear(); self.set_busy(True,cancelable); self.status.setText('●  '+label);self.phase.setText(label)
         def work():
-            try:fn(); self.emit('done','취소됨' if self.cancel.is_set() else '완료')
+            try:
+                status = fn()
+                self.emit('done', '취소됨' if self.cancel.is_set() else (status or '완료'))
             except Exception as e:self.emit('log',str(e)); self.emit('done','실패 — 로그 확인')
         threading.Thread(target=work,daemon=True).start();return True
     def auto_preview(self):
@@ -319,10 +328,13 @@ class Window(QMainWindow):
         if j:
             title=self.title.text() if self.preview_key==j[0] else j[0]
             if any(old==j for old,_,_ in self.jobs):QMessageBox.information(self,'대기열','동일한 항목이 이미 있습니다.');return
-            self.jobs.append((j,title,'대기'));self.redraw();self.url.clear()
-    def redraw(self):
+            self.jobs.append((j,title,'대기'));self.redraw(len(self.jobs)-1);self.url.clear()
+    def redraw(self, start=0):
         self.table.setRowCount(len(self.jobs))
-        for i,(j,title,status) in enumerate(self.jobs):
+        if start == 0:
+            self.completed_count = sum(state == '완료' for _, _, state in self.jobs)
+        for i in range(start,len(self.jobs)):
+            j,title,status=self.jobs[i]
             name=engine.platform_for(j[0]); label=engine.media_label(j[0])
             progress=self.job_progress.get(j,0)
             for col,v in enumerate((f'[{label}] {title}',j[2]+(' + IMG' if j[4] else ''),j[1] if j[2]=='MP4' else '—',f'{progress:.1f}%',status)):
@@ -339,9 +351,13 @@ class Window(QMainWindow):
         key='success' if state=='완료' else 'danger' if state=='실패' else 'muted' if state in ('대기','취소') else 'text'
         item.setForeground(QBrush(QColor(palette[key])))
     def update_count(self):
-        self.count.setText(f'전체 {len(self.jobs)}개 · 완료 {sum(s=="완료" for _,_,s in self.jobs)}개')
+        self.count.setText(f'전체 {len(self.jobs)}개 · 완료 {self.completed_count}개')
     def clear_completed(self):
         if self.busy:return
+        for job, _, state in self.jobs:
+            if state == '완료':
+                self.completed_files.pop(job, None)
+                self.job_progress.pop(job, None)
         self.jobs=[x for x in self.jobs if x[2]!='완료'];self.redraw()
     def edit_subtitles(self):
         self.edit_media(subtitles=True)
@@ -400,6 +416,61 @@ class Window(QMainWindow):
                 self.emit('progress',100);self.emit('log','편집 파일 저장: '+str(output));self.emit('edit_saved',str(output))
         self.bar.setValue(0);self.launch('미디어 편집 중',work,True)
 
+    def compress_media(self):
+        if self.busy or self.editor_open or self.update_prompt:
+            return
+        ffdir = engine.ffmpeg_dir()
+        if not ffdir:
+            QMessageBox.information(self, '영상 무손실 압축', '도구 관리에서 FFmpeg와 FFprobe를 먼저 설치하세요.')
+            return
+        folder = self.folder.text()
+        index = self.table.currentRow()
+        if 0 <= index < len(self.jobs):
+            job = self.jobs[index][0]
+            selected = engine.safe_completed_path(self.completed_files.get(job, ''), job[3])
+            if selected and selected.suffix.lower() in media_edit.VIDEO:
+                folder = str(selected)
+        files, _ = QFileDialog.getOpenFileNames(
+            self, '무손실 압축할 영상 선택 · 원본 옆에 저장', folder,
+            '동영상 (' + ' '.join('*' + ext for ext in media_edit.VIDEO) + ')')
+        if files:
+            self.compress_files(ffdir, files)
+
+    def compress_files(self, ffdir, files):
+        def work():
+            summary = []
+            failures = 0
+            for index, filename in enumerate(files):
+                if self.cancel.is_set():
+                    break
+                name = Path(filename).name
+                self.emit('transfer', f'{index+1}/{len(files)} · {name}')
+                def progress(percent):
+                    self.emit('progress', (index * 100 + percent) / len(files))
+                try:
+                    output, saved = lossless.compress(ffdir, filename, self.tracked_process, self.cancel.is_set, progress)
+                    if output:
+                        percent = 100 * saved / (output.stat().st_size + saved)
+                        message = f'{output.name} · {saved:,}바이트 절약 ({percent:.1f}%)'
+                    else:
+                        message = f'{name} · 용량 절감 없음'
+                except lossless.Cancelled:
+                    break
+                except (OSError, ValueError, RuntimeError) as exc:
+                    if self.cancel.is_set():
+                        break
+                    failures += 1
+                    message = f'{name} · 실패 · {exc}'
+                summary.append(message)
+                self.emit('log', message)
+                progress(100)
+            if summary:
+                self.emit('compression_result', '\n'.join(summary))
+            if failures:
+                raise RuntimeError(f'{failures}개 영상 무손실 압축 실패')
+        self.bar.setValue(0)
+        self.launch('영상 무손실 압축 중', work, True)
+
     def open_completed(self):
         i=self.table.currentRow()
         if not 0<=i<len(self.jobs) or self.jobs[i][2]!='완료':
@@ -422,7 +493,11 @@ class Window(QMainWindow):
             self.jobs[i],self.jobs[n]=self.jobs[n],self.jobs[i];self.redraw();self.table.selectRow(n)
     def remove(self):
         i=self.table.currentRow()
-        if not self.busy and i>=0:self.jobs.pop(i);self.redraw()
+        if not self.busy and i>=0:
+            job, _, _ = self.jobs.pop(i)
+            self.completed_files.pop(job, None)
+            self.job_progress.pop(job, None)
+            self.redraw()
     def start(self):
         if self.busy:return
         if self.url.text().strip():
@@ -445,54 +520,91 @@ class Window(QMainWindow):
         if not path:self.emit('log','Aria2c 없음 — 네이티브 엔진 사용')
         return path
 
-    def run_transfer(self,cmd,i,meter,stream='main',parallel=False,output=None):
-        result={'path':None,'transient':False,'throttle':False,'progress':0}
-        with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS) as p:
-            with self.proc_lock:self.active_procs.add(p)
+    @contextmanager
+    def tracked_process(self, cmd, **options):
+        with subprocess.Popen(cmd, creationflags=engine.FLAGS, start_new_session=os.name != 'nt', **options) as process:
+            with self.proc_lock:
+                self.active_procs.add(process)
             try:
-                if self.cancel.is_set():self.kill(p)
-                for raw in p.stdout:
-                    line=raw.rstrip()
-                    if turbo.throttle(line):result['throttle']=True
-                    if turbo.transient(line):result['transient']=True
+                if self.cancel.is_set():
+                    self.kill(process)
+                yield process
+            finally:
+                with self.proc_lock:
+                    self.active_procs.discard(process)
+
+    def run_transfer(self,cmd,i,meter,stream='main',parallel=False,output=None):
+        result = {'path': None, 'paths': [], 'transient': False, 'throttle': False}
+        last_bucket = -1
+        with self.tracked_process(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, encoding='utf-8', errors='replace') as process:
+            try:
+                for raw in process.stdout:
+                    line = raw.rstrip()
                     if line.startswith('__DOWNLOADER_FILE__'):
-                        try:result['path']=json.loads(line[len('__DOWNLOADER_FILE__'):].strip())
-                        except (ValueError,TypeError):pass
+                        try:
+                            path = json.loads(line[len('__DOWNLOADER_FILE__'):])
+                            if isinstance(path, str):
+                                result['path'] = path
+                                result['paths'].append(path)
+                        except ValueError:
+                            pass
+                    elif turbo.throttle(line):
+                        result['throttle'] = True
+                        self.rate_limited.set()
+                    if turbo.transient(line):
+                        result['transient'] = True
                     if line.startswith(('[Merger]','[ExtractAudio]','[VideoRemuxer]','[Concat]','[Fixup')):
-                        self.emit('row',(i,'후처리 중'))
-                    m=re.search(r'\[download\]\s+(\d+(?:\.\d+)?)%',line)
-                    if not m:m=re.search(r'\((\d+(?:\.\d+)?)%\)',line) if 'DL:' in line else None
-                    if m:
-                        result['progress']=min(99.9,float(m.group(1)))
-                        if not parallel:
-                            self.emit('progress',result['progress']);self.emit('job_progress',(i,result['progress']))
-                    speed=meter.sample(stream,line)
-                    if speed is not None:self.emit('transfer',meter.label(speed))
-                    # Throttle UI log events from repetitive progress output.
-                    if not m or result['progress']>=99 or int(result['progress'])%10==0:self.emit('log',line)
-                result['rc']=p.wait()
+                        self.emit('row', (i, '후처리 중'))
+                    match = re.search(r'\[download\]\s+(\d+(?:\.\d+)?)%', line)
+                    if not match and 'DL:' in line:
+                        match = re.search(r'\((\d+(?:\.\d+)?)%\)', line)
+                    speed = meter.sample(stream, line)
+                    if speed is not None:
+                        self.batch.speed(i, speed)
+                    if match:
+                        percent = min(99.9, float(match[1]))
+                        self.batch.update(i, meter.split_progress(stream, percent) if parallel else percent)
+                        bucket = int(percent // 10)
+                        if bucket == last_bucket:
+                            continue
+                        last_bucket = bucket
+                    elif speed is not None:
+                        continue
+                    self.emit('log', line)
+                result['rc'] = process.wait()
             finally:
                 meter.finish(stream)
-                with self.proc_lock:self.active_procs.discard(p)
         return result
 
-    def media_command(self,u,q,k,d,retries,n,aria,fmt=None,output=None):
-        args=engine.base_command(retries,url=u,fragments=n,aria=aria)
+    def media_command(self,u,q,k,d,retries,n,aria,fmt=None,output=None,parallel_jobs=1):
+        args=engine.base_command(retries,url=u,fragments=n,aria=aria,cache_mib=64//parallel_jobs)
+        if parallel_jobs > 1:
+            args+=['--postprocessor-args','ffmpeg_o:-threads 2']
         if engine.is_clip(u):args+=['--force-keyframes-at-cuts']
         args+=['-f',fmt] if fmt else engine.format_args(q,k)
-        return args+['--newline','--progress','--progress-delta','0.5','--no-simulate','--print','after_move:__DOWNLOADER_FILE__%(filepath)j','--windows-filenames','-P',str(d),'-o',output or '%(title).160B [%(extractor_key)s-%(id)s].%(ext)s','--',engine.normalize_url(u)]
+        return args+['--newline','--progress','--progress-delta','0.5','--no-simulate','--no-overwrites','--print','after_move:__DOWNLOADER_FILE__%(filepath)j','--windows-filenames','-P',str(d),'-o',output or '%(title).160B [%(extractor_key)s-%(id)s].%(ext)s','--',engine.normalize_url(u)]
 
     def inspect_selection(self,u,q,k):
         cmd=engine.base_command(url=u,metadata=True)+engine.format_args(q,k)+['--skip-download','--dump-single-json','--',engine.normalize_url(u)]
-        r=subprocess.run(cmd,capture_output=True,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS,timeout=60)
-        if r.returncode:return None
-        try:return json.loads(r.stdout)
+        with self.tracked_process(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, encoding='utf-8', errors='replace') as process:
+            try:
+                stdout, stderr = process.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                self.kill(process)
+                raise
+            if turbo.throttle(stderr):
+                self.rate_limited.set()
+            if process.returncode:
+                return None
+        try:return json.loads(stdout)
         except ValueError:return None
 
     def parallel_media(self,i,u,q,d,retries,n,aria,meter,info,ids):
-        parts=turbo.part_dir(d,u,q);parts.mkdir(parents=True,exist_ok=True)
         target=turbo.media_path(d,info)
         if target.exists():return None
+        parts=turbo.part_dir(d,u,q);parts.mkdir(parents=True,exist_ok=True)
         each=max(1,n//2)
         self.emit('log',f'영상/음원 동시 다운로드: 각 {each}개 연결')
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -517,99 +629,171 @@ class Window(QMainWindow):
             finally:
                 with self.proc_lock:self.active_procs.discard(p)
         if rc or self.cancel.is_set() or not out.is_file():return {'rc':1,'transient':False,'throttle':False}
-        # Never overwrite a user file; Windows rename fails if destination exists.
-        out.rename(target)
+        media_edit.publish(out, target, paths[0])
         for path in paths:path.unlink(missing_ok=True)
         try:parts.rmdir()
         except OSError:pass
         return {'rc':0,'path':str(target),'transient':False,'throttle':False}
 
     def download(self,todo):
-        retries=min(10,max(0,int(self.cfg.get('retries',10))))
-        mode=self.cfg.get('turbo_mode','maximum')
-        cap=engine.fragment_count(self.cfg.get('fragments',32))
-        line_mbps=max(10,min(1000,int(self.cfg.get('line_mbps',500))))
-        parallel=bool(self.cfg.get('parallel_media',True))
-        single_transfer_until = self.single_transfer_until.copy()
-        def work():
-            self.ensure_engine();failures=0
-            aria = None
-            aria_checked = False
-            for i,(u,q,k,d,with_thumbnail) in todo:
-                if self.cancel.is_set():break
-                self.emit('row',(i,'다운로드 중'));self.emit('job_progress',(i,0));self.emit('progress',0);self.emit('log',u);self.emit('log','콘텐츠: '+engine.media_label(u))
-                meter=turbo.Meter()
-                profile=turbo.profile_for(engine.platform_for(u),engine.is_clip(u))
-                policy=turbo.profile_policy(profile)
-                # Share learning across aliases such as youtube.com and youtu.be,
-                # but not across platforms or clip/replay strategies.
-                host=profile if profile!='generic' else (urlparse(u).hostname or 'unknown')
-                n=1 if engine.is_clip(u) else turbo.initial_connections(mode,self.speed_history,host,cap,line_mbps)
+        if self.busy or not todo:
+            return
+        retries = min(10, max(0, int(self.cfg.get('retries', 10))))
+        mode = self.cfg.get('turbo_mode', 'maximum')
+        cap = engine.fragment_count(self.cfg.get('fragments', 32))
+        if str(mode).isdigit():
+            cap = min(cap, engine.fragment_count(mode))
+        workers = download_queue.worker_count(self.cfg.get('queue_workers', 2))
+        line_mbps = max(10, min(1000, int(self.cfg.get('line_mbps', 500))))
+        parallel_media = bool(self.cfg.get('parallel_media', True))
+        preview_until = self.single_transfer_until.copy()
+        history = self.speed_history.copy()
+        self.rate_limited.clear()
+        self.batch = download_queue.Progress(i for i, _ in todo)
+        self.bar.setValue(0)
+        aria_lock = threading.Lock()
+        aria = []
+
+        def stopped():
+            return self.cancel.is_set() or self.rate_limited.is_set()
+
+        def fetch(i, job, directory, budget, shared):
+            url, quality, kind, _, _ = job
+            profile = turbo.profile_for(engine.platform_for(url), engine.is_clip(url))
+            policy = turbo.profile_policy(profile)
+            host = profile if profile != 'generic' else (urlparse(url).hostname or 'unknown')
+            n = 1 if profile == 'clip' else turbo.initial_connections(mode, history, host, budget, line_mbps)
+            n = max(value for value in turbo.MODES if value <= n)
+            accelerator = None
+            if policy['aria']:
+                with aria_lock:
+                    if not aria and not stopped():
+                        aria.append(self.ensure_aria())
+                    accelerator = aria[0] if aria else None
+            self.emit('log', f'{policy["label"]} · {n}개 연결 · HTTP {"Aria2c" if accelerator else "native"}')
+            meter = turbo.Meter()
+            result = None
+            if (not shared and not stopped() and parallel_media and policy['parallel'] and kind == 'MP4'
+                    and n >= 4 and time.monotonic() >= preview_until.get(url, 0)):
                 try:
-                    Path(d).mkdir(parents=True,exist_ok=True)
-                    if k==thumbnail_support.KIND:
-                        paths=self.download_thumbnail(i,u,d)
-                        if self.cancel.is_set():self.emit('row',(i,'취소'));break
-                        self.emit('file',(i,str(paths[0])));self.emit('progress',100);self.emit('job_progress',(i,100));self.emit('row',(i,'완료'))
-                        continue
-                    if policy['aria'] and not aria_checked:
-                        aria = self.ensure_aria()
-                        aria_checked = True
+                    info = self.inspect_selection(url, quality, kind)
+                except (OSError, subprocess.TimeoutExpired):
+                    info = None
+                ids = turbo.separate_formats(info or {})
+                if ids and not stopped():
+                    result = self.parallel_media(i, url, quality, directory, retries, n, accelerator, meter, info, ids)
+            options = {'parallel_jobs': min(workers, cap, len(todo))} if shared else {}
+            if result is None:
+                if stopped():
+                    return None
+                cmd = self.media_command(url, quality, kind, directory, retries, n, accelerator, **options)
+                result = self.run_transfer(cmd, i, meter)
+            if result['throttle']:
+                self.rate_limited.set()
+            backed_off = False
+            if result['rc'] and not stopped():
+                n = turbo.lower(n)
+                backed_off = True
+                self.emit('log', f'연결 수 {n}개 및 네이티브 엔진으로 1회 재시도')
+                if not self.cancel.wait(5 if result['transient'] else 1) and not stopped():
+                    cmd = self.media_command(url, quality, kind, directory, retries, n, None, **options)
+                    result = self.run_transfer(cmd, i, meter)
+            if result['throttle']:
+                self.rate_limited.set()
+            avg, peak = meter.summary()
+            self.emit('log', f'{host} 평균 {avg/1e6:.2f} MB/s · 최고 {peak/1e6:.2f} MB/s')
+            # A worker's share of a busy link is not a single-download speed sample.
+            if not shared and profile != 'clip' and not self.cancel.is_set():
+                degraded = backed_off or result['rc'] or result['throttle'] or result['transient']
+                next_n = turbo.next_connections(n, avg, history.get(host, {}), degraded, cap, line_mbps, mode)
+                history[host] = {'n': next_n, 'avg': avg}
+                self.emit('log', f'다음 작업 추천 연결: {next_n}개')
+                if avg > 0 and not result['rc']:
+                    target = turbo.throughput_target(line_mbps)
+                    self.emit('log', f'{host} 속도 목표 {target/1e6:.1f} MB/s ' + ('달성' if avg >= target else '미달'))
+            return result
+
+        def transfer(i, job, staging, budget, shared):
+            url, _, kind, directory, with_thumbnail = job
+            if stopped():
+                return
+            self.batch.start(i)
+            self.emit('row', (i, '다운로드 중'))
+            self.emit('log', url)
+            try:
+                if kind == thumbnail_support.KIND:
+                    paths = self.download_thumbnail(i, url, directory)
+                else:
+                    if staging.is_symlink():
+                        raise ValueError('다운로드 임시 경로가 바로 가기입니다.')
+                    isolated = shared or staging.is_dir()
+                    target = staging if isolated else Path(directory).expanduser().resolve()
+                    target.mkdir(parents=True, exist_ok=True)
+                    result = fetch(i, job, target, budget, shared)
                     if self.cancel.is_set():
                         self.emit('row', (i, '취소'))
-                        break
-                    job_aria=aria if policy['aria'] else None
-                    self.emit('log','다운로드 프로필: '+policy['label'])
-                    self.emit('log',f'가속 모드: {n}개 · HTTP { "Aria2c" if job_aria else "native" } · HLS/DASH native')
-                    result=None;slowed=False
-                    needs_probe = time.monotonic() >= single_transfer_until.get(u, 0)
-                    if needs_probe and parallel and policy['parallel'] and k=='MP4' and n>=4:
-                        try:info=self.inspect_selection(u,q,k)
-                        except (OSError,subprocess.TimeoutExpired):info=None
-                        ids=turbo.separate_formats(info or {})
-                        if ids and not self.cancel.is_set():
-                            result=self.parallel_media(i,u,q,d,retries,n,job_aria,meter,info,ids)
-                    if self.cancel.is_set():self.emit('row',(i,'취소'));break
+                        return
                     if result is None:
-                        result=self.run_transfer(self.media_command(u,q,k,d,retries,n,job_aria),i,meter)
-                    if result['rc'] and not result['throttle'] and not self.cancel.is_set():
-                        # Resume at lower concurrency after transient errors; native fallback for external/parallel failures.
-                        n=turbo.lower(n);slowed=True
-                        self.emit('log',f'실패 — 연결 수 {n}개 및 네이티브 엔진으로 1회 재시도')
-                        if not self.cancel.wait(5 if result['transient'] else 1):
-                            result=self.run_transfer(self.media_command(u,q,k,d,retries,n,None),i,meter)
-                    avg,peak=meter.summary()
-                    previous=self.speed_history.get(host,{})
-                    if not engine.is_clip(u) and not self.cancel.is_set():
-                        next_n=turbo.next_connections(n,avg,previous,bool(result['rc'] or result['throttle'] or slowed or result['transient']),cap,line_mbps,mode)
-                        self.speed_history[host]={'n':next_n,'avg':avg}
-                        self.emit('log',f'다음 작업 추천 연결: {next_n}개')
-                        self.emit('persist_speed',None)
-                    self.emit('log',f'속도 표본 평균 {avg/1e6:.2f} MB/s · 최고 {peak/1e6:.2f} MB/s')
-                    if not result['rc'] and not self.cancel.is_set() and avg>0 and not engine.is_clip(u):
-                        target=turbo.throughput_target(line_mbps)
-                        self.emit('log',f'{profile} 속도 목표 {target/1e6:.1f} MB/s: '+('달성' if avg>=target else '미달 — 서버/프로토콜 상태 및 다음 연결 수 확인'))
-                    if self.cancel.is_set():self.emit('row',(i,'취소'))
-                    elif result['rc']:
-                        failures+=1;self.emit('row',(i,'실패'))
-                        if result['throttle']:
-                            self.emit('log','서버 요청 제한 감지 — 추가 자동 요청 중단')
-                            break
-                    else:
-                        if result.get('path'):self.emit('file',(i,result['path']))
-                        if with_thumbnail:
-                            try:
-                                self.emit('row',(i,'썸네일 저장 중'));self.download_thumbnail(i,u,d)
-                            except Exception as e:self.emit('log','영상 저장 완료 · 썸네일 저장 실패: '+str(e))
-                        self.emit('progress',100);self.emit('job_progress',(i,100));self.emit('row',(i,'완료'))
-                except Exception as e:
-                    failures+=1;self.emit('row',(i,'실패'));self.emit('log',str(e))
-            if failures:raise RuntimeError(f'{failures}개 다운로드 실패')
-        self.launch('다운로드 중',work,True)
+                        self.emit('row', (i, '대기'))
+                        return
+                    if result['rc']:
+                        raise RuntimeError('다운로드 실패 · ' + url)
+                    paths = result.get('paths') or ([result['path']] if result.get('path') else [])
+                    if isolated:
+                        paths = download_queue.publish(paths, staging)
+                    if with_thumbnail and not stopped():
+                        self.emit('row', (i, '썸네일 저장 중'))
+                        try:
+                            self.download_thumbnail(i, url, directory)
+                        except Exception as exc:
+                            self.emit('log', '영상 저장 완료 · 썸네일 저장 실패: ' + str(exc))
+                if paths:
+                    self.emit('file', (i, str(paths[-1])))
+                if self.cancel.is_set() and not paths:
+                    self.emit('row', (i, '취소'))
+                    return
+                self.batch.update(i, 100)
+                self.emit('row', (i, '완료'))
+            except Exception as exc:
+                if self.cancel.is_set():
+                    self.emit('row', (i, '취소'))
+                    return
+                self.emit('row', (i, '실패'))
+                self.emit('log', str(exc))
+                return '실패'
+            finally:
+                self.batch.finish(i)
+                # Interrupted files remain available for yt-dlp to resume.
+                try:
+                    staging.rmdir()
+                except OSError:
+                    pass
+
+        def work():
+            self.ensure_engine()
+            failures = download_queue.run(todo, workers, cap, stopped, transfer)
+            if history != self.speed_history:
+                self.emit('speed_history', history)
+            if self.rate_limited.is_set():
+                return '서버 요청 제한 · 대기열 중단'
+            if failures:
+                raise RuntimeError(f'{failures}개 다운로드 실패')
+        self.launch('다운로드 중', work, True)
 
     def kill(self,p):
-        if p.poll() is None:
+        if p.poll() is not None:
+            return
+        if os.name == 'nt':
             subprocess.run(['taskkill','/PID',str(p.pid),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=engine.FLAGS)
+        else:
+            import signal
+            try:
+                if os.getpgid(p.pid) == p.pid:
+                    os.killpg(p.pid, signal.SIGTERM)
+                else:
+                    p.terminate()
+            except ProcessLookupError:
+                pass
 
     def stop(self):
         self.cancel.set()
@@ -664,7 +848,8 @@ class Window(QMainWindow):
         fragments=QComboBox()
         for label,count in [('안정 모드 · 1개',1),('균형 모드 · 4개',4),('고속 모드 · 8개',8),('고속 · 16개',16),('최대 · 32개',32)]:fragments.addItem(label,count)
         fragments.setCurrentIndex(fragments.findData(engine.fragment_count(self.cfg.get('fragments',32))))
-        f.addRow('최대 연결 수',fragments)
+        f.addRow('전체 최대 연결 수',fragments)
+        workers=QSpinBox();workers.setRange(1,4);workers.setValue(download_queue.worker_count(self.cfg.get('queue_workers',2)));f.addRow('동시 다운로드 수',workers)
         mode=QComboBox()
         mode.addItem('Maximum Throughput (최대 성능)','maximum')
         mode.addItem('Adaptive Turbo (자동)','adaptive')
@@ -688,6 +873,7 @@ class Window(QMainWindow):
         buttons=QHBoxLayout();buttons.addStretch();save=QPushButton('적용 및 닫기');save.setObjectName('primary');save.setMinimumHeight(32);close=QPushButton('닫기');close.setMinimumHeight(32);buttons.addWidget(save);buttons.addWidget(close);layout.addLayout(buttons)
         def apply():
             if self.busy:QMessageBox.information(dlg,'작업 중','현재 작업 종료 후 설정을 적용하세요.');return
+            self.cfg['queue_workers']=workers.value()
             self.folder.setText(folder.text());self.cfg['retries']=retry.value();self.cfg['fragments']=fragments.currentData();self.cfg['turbo_mode']=mode.currentData();self.cfg['line_mbps']=line.value();self.speed_history.clear();self.cfg['aria_auto']=aria.isChecked();self.cfg['parallel_media']=parallel.isChecked()
             if self.quality.findText(quality.currentText())>=0:self.quality.setCurrentText(quality.currentText())
             self.dark.setChecked(theme.currentText()=='Dark');self.auto.setChecked(auto.isChecked());self.persist_preferences();dlg.accept()
@@ -777,14 +963,28 @@ class Window(QMainWindow):
         self.allow_close=True
         self.close()
         return True
+    def paint_batch(self):
+        if self.batch is None:
+            return
+        changes, percent, current, peak = self.batch.snapshot()
+        for row, value in changes.items():
+            self.job_progress[self.jobs[row][0]] = value
+            self.table.item(row, 3).setText(f'{value:.1f}%')
+        self.bar.setValue(int(percent))
+        self.transfer.setText(f'전체 {current/1e6:.1f} MB/s · 최고 {peak/1e6:.1f} MB/s')
+
     def poll(self):
+        self.paint_batch()
+        count_changed = False
+        logs = []
         for _ in range(150):
             try:k,v=self.events.get_nowait()
             except queue.Empty:break
-            if k=='log':self.log.appendPlainText(v)
+            if k=='log':logs.append(v)
             elif k=='progress':self.bar.setValue(int(v))
             elif k=='transfer':self.transfer.setText(v)
-            elif k=='persist_speed':self.persist_preferences()
+            elif k=='speed_history':
+                self.speed_history=v;self.persist_preferences()
             elif k=='preview':
                 key,x,data=v
                 if key==self.url.text().strip():
@@ -798,15 +998,25 @@ class Window(QMainWindow):
                     if data and pix.loadFromData(data):
                         self.preview_original=pix;self.scale_preview()
             elif k=='row':
-                i,state=v;j,t,_=self.jobs[i];self.jobs[i]=(j,t,state);self.table.item(i,4).setText(state);self.style_status(i,state);self.phase.setText(state);self.update_count()
+                i, state = v
+                job, title, previous = self.jobs[i]
+                self.jobs[i] = (job, title, state)
+                self.completed_count += (state == '완료') - (previous == '완료')
+                self.table.item(i, 4).setText(state)
+                self.style_status(i, state)
+                self.phase.setText(state)
+                count_changed = True
             elif k=='job_progress':
                 i,pct=v;j=self.jobs[i][0];self.job_progress[j]=pct;self.table.item(i,3).setText(f'{pct:.1f}%')
             elif k=='file':
                 i,path=v
                 if isinstance(path,str):self.completed_files[self.jobs[i][0]]=path
             elif k=='done':
+                self.paint_batch();self.batch=None
                 self.set_busy(False);self.status.setText('●  '+v);self.phase.setText(v);self.transfer.setText('속도 —  |  남은 시간 —');self.refresh_tools()
                 if v.startswith('실패') and self.preview_key is None and self.title.text()=='영상 정보를 불러오는 중…':self.title.setText('정보 확인 실패 — 로그 확인')
+            elif k=='compression_result':
+                QTimer.singleShot(0, lambda text=v: QMessageBox.information(self, '무손실 압축 결과', text))
             elif k=='edit_saved':
                 answer=QMessageBox.question(self,'편집 완료','편집 파일을 저장했습니다.\n'+v+'\n파일을 열까요?')
                 if answer==QMessageBox.StandardButton.Yes:QDesktopServices.openUrl(QUrl.fromLocalFile(v))
@@ -826,11 +1036,13 @@ class Window(QMainWindow):
                     if self.replace(v):return
                 except Exception as e:
                     Path(v[1]).unlink(missing_ok=True);self.update_log('업데이트 교체 실패: '+str(e));QMessageBox.warning(self,'업데이트 실패',str(e))
+        if logs:self.log.appendPlainText('\n'.join(logs))
+        if count_changed:self.update_count()
         if self.pending_update and not self.busy and not self.update_prompt and not self.editor_open:
             info=self.pending_update;self.pending_update=None;self.apply_update(info)
     def save(self):
         engine.HOME.mkdir(parents=True,exist_ok=True)
-        engine.CONFIG.write_text(json.dumps(dict(folder=self.folder.text(),quality=self.quality.currentText(),kind=self.kind.currentText(),retro_dark=self.dark.isChecked(),auto=self.auto.isChecked(),retries=int(self.cfg.get('retries',10)),fragments=engine.fragment_count(self.cfg.get('fragments',32)),turbo_mode=self.cfg.get('turbo_mode','maximum'),line_mbps=int(self.cfg.get('line_mbps',500)),aria_auto=bool(self.cfg.get('aria_auto',True)),parallel_media=bool(self.cfg.get('parallel_media',True)),speed_history=dict(list(self.speed_history.items())[-100:]),with_thumbnail=self.with_thumbnail.isChecked(),show_log=not self.log.isHidden()),ensure_ascii=False),encoding='utf-8')
+        engine.CONFIG.write_text(json.dumps(dict(folder=self.folder.text(),quality=self.quality.currentText(),kind=self.kind.currentText(),retro_dark=self.dark.isChecked(),auto=self.auto.isChecked(),retries=int(self.cfg.get('retries',10)),fragments=engine.fragment_count(self.cfg.get('fragments',32)),turbo_mode=self.cfg.get('turbo_mode','maximum'),line_mbps=int(self.cfg.get('line_mbps',500)),aria_auto=bool(self.cfg.get('aria_auto',True)),parallel_media=bool(self.cfg.get('parallel_media',True)),queue_workers=download_queue.worker_count(self.cfg.get('queue_workers',2)),speed_history=dict(list(self.speed_history.items())[-100:]),with_thumbnail=self.with_thumbnail.isChecked(),show_log=not self.log.isHidden()),ensure_ascii=False),encoding='utf-8')
     def closeEvent(self,event):
         if self.busy and not self.allow_close:
             QMessageBox.information(self,'작업 중','작업이 끝난 뒤 종료하세요. 다운로드는 취소할 수 있습니다.');event.ignore();return

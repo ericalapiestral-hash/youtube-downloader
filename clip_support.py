@@ -1,5 +1,6 @@
 """Bundled public CHZZK clip extractor. No credentials or DRM bypass."""
 import os
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 
 # Public playback endpoint structure referenced from the Unlicense CHZZK
@@ -48,7 +49,11 @@ def ensure_plugin(home):
     dest=root/'chzzk-public-clip'/'yt_dlp_plugins'/'extractor'/'downloader_chzzk.py'
     dest.parent.mkdir(parents=True,exist_ok=True)
     if not dest.exists() or dest.read_text(encoding='utf-8')!=PLUGIN:
-        tmp=dest.with_suffix('.tmp')
-        tmp.write_text(PLUGIN,encoding='utf-8')
-        os.replace(tmp,dest)
+        with NamedTemporaryFile(dir=dest.parent, suffix='.tmp', delete=False) as tmp:
+            temp_path=Path(tmp.name)
+        try:
+            temp_path.write_text(PLUGIN,encoding='utf-8')
+            os.replace(temp_path,dest)
+        finally:
+            temp_path.unlink(missing_ok=True)
     return root

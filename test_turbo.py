@@ -11,6 +11,8 @@ class TurboTests(unittest.TestCase):
         self.assertEqual(turbo.speed_bytes('[download] 10% at 2.00MiB/s'),2*1024**2)
         self.assertEqual(turbo.speed_bytes('[#abc DL:5MiB ETA:2s]'),5*1024**2)
         self.assertTrue(turbo.throttle('HTTP Error 429: Too Many Requests'))
+        self.assertTrue(turbo.throttle('server returned status=429'))
+        self.assertFalse(turbo.throttle('[download] Destination: Episode 429.mp4'))
     def test_adaptive(self):
         self.assertEqual(turbo.initial_connections('adaptive',{},'host',32,100),8)
         self.assertEqual(turbo.next_connections(16,1e6,{},True,32,1000),8)

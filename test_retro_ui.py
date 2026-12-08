@@ -1,6 +1,8 @@
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -88,6 +90,74 @@ class RetroUITests(unittest.TestCase):
                     self.assertTrue(json.loads(cfg.read_text(encoding='utf-8'))['retro_dark'])
                 finally:
                     w.poll_timer.stop();w.preview_timer.stop();w.close();self.dispose(w)
+
+    def test_two_downloads_finish_with_shared_limits_and_distinct_output_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'settings.json'
+            config.write_text(json.dumps({'auto': False, 'folder': directory, 'fragments': 8}))
+            with patch.object(engine, 'CONFIG', config), patch.object(engine, 'HOME', root):
+                window = Window()
+                try:
+                    window.ensure_engine = Mock()
+                    window.ensure_aria = Mock(return_value='aria2c')
+                    window.inspect_selection = Mock(side_effect=AssertionError('extra parallel probe'))
+                    barrier = threading.Barrier(2, timeout=8)
+                    def transfer(command, row, _meter):
+                        self.assertIn('--disk-cache=32M', ' '.join(command))
+                        self.assertEqual(command[command.index('--concurrent-fragments') + 1], '4')
+                        self.assertIn('ffmpeg_o:-threads 2', command)
+                        barrier.wait()
+                        path = Path(command[command.index('-P') + 1]) / 'Shared title.mp4'
+                        path.write_bytes(bytes([row + 1]))
+                        window.batch.update(row, 75)
+                        return {'rc': 0, 'throttle': False, 'transient': False, 'paths': [str(path)]}
+                    window.run_transfer = transfer
+                    for i in range(2):
+                        window.url.setText(f'https://example.org/media-{i}.mp4')
+                        window.add()
+                    with patch.object(engine, 'ffmpeg_dir', return_value=directory):
+                        window.start()
+                        deadline = time.monotonic() + 10
+                        while window.busy and time.monotonic() < deadline:
+                            self.app.processEvents()
+                            time.sleep(.005)
+                    self.assertFalse(window.busy)
+                    self.assertEqual([state for _, _, state in window.jobs], ['완료', '완료'], window.log.toPlainText())
+                    self.assertEqual({p.read_bytes() for p in root.glob('*.mp4')}, {bytes([1]), bytes([2])})
+                    self.assertEqual(window.bar.value(), 100)
+                    self.assertIn('완료 2개', window.count.text())
+                    self.assertFalse(list(root.glob('.connector-*')))
+                    window.ensure_aria.assert_called_once()
+                finally:
+                    window.poll_timer.stop();window.preview_timer.stop();self.dispose(window)
+
+    def test_compress_menu_runs_batch_and_reports_each_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'settings.json'
+            config.write_text(json.dumps({'auto': False, 'folder': directory}))
+            with patch.object(engine, 'CONFIG', config):
+                window = Window()
+            try:
+                names = [str(root / 'one.mp4'), str(root / 'two.mp4')]
+                output = root / 'one.lossless.mp4'
+                output.write_bytes(b'saved')
+                with patch('retro_ui.QFileDialog.getOpenFileNames', return_value=(names, '')), \
+                     patch.object(engine, 'ffmpeg_dir', return_value=directory), \
+                     patch('retro_ui.lossless.compress', side_effect=[(output, 90), (None, 0)]) as compress, \
+                     patch('retro_ui.QMessageBox.information') as report:
+                    window.compress_action.trigger()
+                    deadline = time.monotonic() + 6
+                    while not report.called and time.monotonic() < deadline:
+                        self.app.processEvents()
+                        time.sleep(.005)
+                    self.assertEqual([c.args[1] for c in compress.call_args_list], names)
+                    self.assertIn('90바이트', report.call_args.args[2])
+                    self.assertIn('two.mp4 · 용량 절감 없음', report.call_args.args[2])
+                    self.assertEqual(window.bar.value(), 100)
+            finally:
+                window.poll_timer.stop();window.preview_timer.stop();self.dispose(window)
 
     def test_editor_dialog(self):
         from editor_ui import EditorDialog
@@ -193,7 +263,7 @@ class RetroUITests(unittest.TestCase):
     def test_aria_is_checked_after_native_jobs_and_only_once(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / 'settings.json'
-            config.write_text(json.dumps({'auto': False, 'folder': directory}))
+            config.write_text(json.dumps({'auto': False, 'folder': directory, 'queue_workers': 1}))
             with patch.object(engine, 'CONFIG', config):
                 window = Window()
             try:
