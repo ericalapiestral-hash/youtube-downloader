@@ -1,4 +1,5 @@
 import hashlib
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -75,18 +76,26 @@ class LosslessTests(unittest.TestCase):
 
     def test_reject_content_mismatch_and_clean_temporary_files(self):
         source = self.source('padded.mp4', ['-c:v', 'libx264', '-c:a', 'aac', '-moov_size', '262144'])
-        real_hash = lossless.hash_command
+        with tempfile.TemporaryDirectory() as directory:
+            different = Path(directory) / 'different.mp4'
+            subprocess.run([self.ffmpeg, '-v', 'error', '-i', str(source), '-map', '0',
+                            '-vf', 'negate', '-c:v', 'libx264', '-qp', '0', '-threads:v', '1',
+                            '-c:a', 'copy', str(different)], check=True, timeout=30)
+            self.assertLess(different.stat().st_size, source.stat().st_size)
+            self.assertNotEqual(self.sample_hashes(source)[0], self.sample_hashes(different)[0])
+            original = lossless.inspect(self.ffdir, source, subprocess.Popen)
+            lossless.verify_tracks(original, lossless.inspect(self.ffdir, different, subprocess.Popen))
+            real_run = lossless.run
 
-        def changed(ffdir, path, info):
-            cmd = real_hash(ffdir, path, info)
-            if path != source:
-                index = cmd.index('-progress')
-                cmd[index:index] = ['-vf', 'negate']
-            return cmd
+            def supply_changed_output(cmd, *args):
+                if cmd[-1] == 'pipe:1':
+                    return real_run(cmd, *args)
+                shutil.copyfile(different, cmd[-1])
+                return []
 
-        with patch.object(lossless, 'hash_command', side_effect=changed):
-            with self.assertRaisesRegex(ValueError, 'SHA-256'):
-                self.compress(source)
+            with patch.object(lossless, 'run', side_effect=supply_changed_output):
+                with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                    self.compress(source)
         self.assertEqual(list(self.directory.iterdir()), [source])
 
     def test_two_audio_tracks_subtitles_and_chapters(self):
