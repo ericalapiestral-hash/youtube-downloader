@@ -128,6 +128,15 @@ def hash_command(ffdir, path, original):
     return args + ['-progress', 'pipe:1', '-nostats', '-f', 'streamhash', '-hash', 'sha256', 'pipe:1']
 
 
+def stream_hash(line):
+    # FFmpeg 7 writes "index,type,SHA256=hash". Newer versions use
+    # "index, byte count, hash" and can append decoded stream side data.
+    match = re.fullmatch(r'(\d+),\s*(?:[va],SHA256=|\d+,\s*)([0-9a-f]{64})(?:, S=\d+.*)?', line, re.I)
+    if match:
+        return int(match[1]), match[2].lower()
+    return None
+
+
 def run(cmd, popen, cancelled, progress, duration):
     if cancelled():
         raise Cancelled()
@@ -143,8 +152,8 @@ def run(cmd, popen, cancelled, progress, duration):
                 value = line.partition('=')[2]
                 if value.lstrip('-').isdigit():
                     progress(max(0, min(1, int(value) / (duration * 1e6))))
-            elif re.fullmatch(r'\d+,[va],SHA256=[0-9a-fA-F]{64}', line):
-                hashes.append(line)
+            elif (entry := stream_hash(line)) is not None:
+                hashes.append(entry)
             elif line and '=' not in line:
                 errors.append(line)
         code = process.wait()
@@ -260,7 +269,10 @@ def compress(ffdir, filename, popen, cancelled, progress):
                                     lambda fraction: progress(50 + 24 * fraction), duration)
                 actual = run(hash_command(ffdir, candidate, original), popen, cancelled,
                              lambda fraction: progress(75 + 24 * fraction), duration)
-                if len(reference) != count or actual != reference:
+                if ([index for index, _ in reference] != list(range(count))
+                        or [index for index, _ in actual] != list(range(count))):
+                    raise ValueError('FFmpeg 출력에서 모든 트랙의 SHA-256을 확인할 수 없습니다.')
+                if actual != reference:
                     raise ValueError('디코딩한 영상·음원의 SHA-256이 달라 결과를 저장하지 않았습니다.')
                 break
             except ValueError:
