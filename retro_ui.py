@@ -32,6 +32,7 @@ import lossless
 import connector_icon
 import thumbnail_support
 import media_edit
+import media_preview
 from editor_ui import EditorDialog
 from studio_ui import StudioDialog
 import studio_model
@@ -76,6 +77,10 @@ class Window(QMainWindow):
         super().__init__()
         self.events=queue.Queue(); self.busy=False; self.cancel=threading.Event(); self.proc=None; self.jobs=[]; self.preview_key=None; self.allow_close=False; self.metadata=None; self.job_progress={}; self.completed_files={}; self.shortcuts=[]; self.tools_dialog=None; self.editor_open=False; self.checking_update=False; self.pending_update=None; self.update_prompt=False; self.engine_checked=False; self.active_procs=set(); self.proc_lock=threading.Lock(); self.speed_history={}; self.aria_attempted=False
         self.single_transfer_until = {}
+        self.engine_lock = threading.Lock()
+        self.lookup = media_preview.Lookup(self.emit, self.engine_lock, self.kill, self.try_engine_update)
+        self.last_preview_text = ''
+        self.preview_expires = 0
         self.batch = None
         self.completed_count = 0
         self.rate_limited = threading.Event()
@@ -129,7 +134,7 @@ class Window(QMainWindow):
         self.top_layout.addWidget(self.form,6)
         self.preview_panel=QGroupBox('미리보기'); p=QVBoxLayout(self.preview_panel); p.setContentsMargins(16,22,16,16); p.setSpacing(8)
         self.thumb=QLabel('미리보기',objectName='thumbnail',alignment=Qt.AlignmentFlag.AlignCenter); self.thumb.setMinimumHeight(120); self.thumb.setMaximumHeight(184); self.thumb.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Expanding); p.addWidget(self.thumb,1)
-        self.title=QLabel('URL을 입력하세요.'); self.title.setWordWrap(True); self.title.setMinimumHeight(36); self.title.setMaximumHeight(66); self.title.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred); p.addWidget(self.title)
+        self.title=QLabel('URL을 입력하세요.'); self.title.setTextFormat(Qt.TextFormat.PlainText); self.title.setWordWrap(True); self.title.setMinimumHeight(36); self.title.setMaximumHeight(66); self.title.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred); p.addWidget(self.title)
         self.info=QLabel('재생시간 —  |  용량 —',objectName='muted'); self.info.setWordWrap(True); self.info.setMinimumHeight(36); p.addWidget(self.info);p.addWidget(self.button('썸네일만 저장',self.thumbnail_only)); self.top_layout.addWidget(self.preview_panel,4)
         qbox=QGroupBox('다운로드 대기열'); ql=QVBoxLayout(qbox); ql.setContentsMargins(16,22,16,16); ql.setSpacing(8)
         self.table=QTableWidget(0,5); self.table.setHorizontalHeaderLabels(['영상 제목 / 플랫폼','형식','화질','진행률','상태']); self.table.verticalHeader().hide(); self.table.verticalHeader().setDefaultSectionSize(38); self.table.horizontalHeader().setMinimumHeight(36);self.table.setShowGrid(False);self.table.setAlternatingRowColors(True)
@@ -185,7 +190,7 @@ class Window(QMainWindow):
         self.dark.toggled.connect(self.apply_theme); self.dark.toggled.connect(self.persist_preferences); self.kind.currentTextChanged.connect(self.format_changed); self.quality.currentTextChanged.connect(self.update_meta_label); self.url.textChanged.connect(self.invalidate_preview); self.url.returnPressed.connect(self.preview)
         self.apply_theme(); self.format_changed(); self.refresh_tools()
         self.poll_timer=QTimer(self); self.poll_timer.timeout.connect(self.poll); self.poll_timer.start(80)
-        self.preview_timer=QTimer(self); self.preview_timer.setSingleShot(True); self.preview_timer.timeout.connect(self.auto_preview); self.url.textChanged.connect(lambda:self.preview_timer.start(750))
+        self.preview_timer=QTimer(self); self.preview_timer.setSingleShot(True); self.preview_timer.timeout.connect(self.auto_preview)
         if self.auto.isChecked() and '--smoke-test' not in sys.argv and os.environ.pop('YTD_UPDATE_SKIP',None)!='1': QTimer.singleShot(600,self.auto_check)
 
     def button(self,label,fn,lock=True):
@@ -228,7 +233,17 @@ class Window(QMainWindow):
         self.log.setVisible(self.log.isHidden());self.persist_preferences()
     def refresh_tools(self):
         states=engine.tool_status(); self.tools.setText('FFmpeg: '+('READY' if states['FFmpeg / FFprobe'] else '설치 필요')+'  |  Deno: '+('READY' if states['Deno'] else '선택 설치'))
-    def invalidate_preview(self,*_):
+    def invalidate_preview(self, text):
+        url = text.strip()
+        previous = self.last_preview_text
+        self.last_preview_text = url
+        self.lookup.cancel()
+        self.preview_timer.stop()
+        if engine.valid_url(url):
+            # A pasted link arrives in one edit. Debounce single-character typing.
+            prefix = len(os.path.commonprefix((previous, url)))
+            suffix = len(os.path.commonprefix((previous[prefix:][::-1], url[prefix:][::-1])))
+            self.preview_timer.start(0 if len(url) - prefix - suffix > 1 else 750)
         self.preview_key=None;self.metadata=None; self.platform.setText('플랫폼: '+engine.media_label(self.url.text().strip())); self.title.setText('영상 정보 확인 대기'); self.title.setToolTip(''); self.info.setText('재생시간 —  |  용량 —'); self.preview_original=QPixmap();self.thumb.setPixmap(QPixmap()); self.thumb.setText('미리보기')
         old=self.quality.currentText(); self.quality.blockSignals(True);self.quality.clear();self.quality.addItems(['최고 화질','2160p','1440p','1080p','720p','480p','360p']);self.quality.setCurrentText(old);self.quality.blockSignals(False)
     def scale_preview(self):
@@ -245,14 +260,17 @@ class Window(QMainWindow):
     def update_meta_label(self,*_):
         if not self.metadata:return
         x=self.metadata
-        size=engine.estimated_size(x) if self.kind.currentText()=='MP4' and self.quality.currentText()=='최고 화질' else '변환/선택 후 결정'
+        size=x['size'] if self.kind.currentText()=='MP4' and self.quality.currentText()=='최고 화질' else '변환/선택 후 결정'
         if self.kind.currentText()==thumbnail_support.KIND:
             self.info.setText('공개 썸네일 · 원본 이미지 형식');return
-        self.info.setText(f"재생시간 {engine.duration_label(x)}  |  {self.kind.currentText()} · {self.quality.currentText() if self.kind.currentText()=='MP4' else '음원'}\n예상 용량 {size}")
+        self.info.setText(f"재생시간 {x['duration']}  |  {self.kind.currentText()} · {self.quality.currentText() if self.kind.currentText()=='MP4' else '음원'}\n예상 용량 {size}")
     def set_formats(self,x):
-        old=self.quality.currentText(); self.quality.blockSignals(True);self.quality.clear();self.quality.addItem('최고 화질');self.quality.addItems([str(h)+'p' for h in engine.available_heights(x)]);self.quality.setCurrentText(old if self.quality.findText(old)>=0 else '최고 화질');self.quality.blockSignals(False)
+        old=self.quality.currentText(); self.quality.blockSignals(True);self.quality.clear();self.quality.addItem('최고 화질');self.quality.addItems([str(h)+'p' for h in x['heights']]);self.quality.setCurrentText(old if self.quality.findText(old)>=0 else '최고 화질');self.quality.blockSignals(False)
         self.update_meta_label()
-    def paste(self): self.url.setText(QApplication.clipboard().text().strip())
+    def paste(self):
+        text = QApplication.clipboard().text().strip()
+        self.url.setText(text)
+        self.preview(True)
     def browse(self):
         d=QFileDialog.getExistingDirectory(self,'저장 폴더 선택',self.folder.text())
         if d:self.folder.setText(d)
@@ -274,6 +292,12 @@ class Window(QMainWindow):
         self.quality.setEnabled(not value and self.kind.currentText()=='MP4');self.with_thumbnail.setEnabled(not value and self.kind.currentText()!=thumbnail_support.KIND); self.stop_btn.setEnabled(value and cancelable)
     def launch(self,label,fn,cancelable=False):
         if self.busy:return False
+        self.preview_timer.stop()
+        if self.lookup.token is not None:
+            self.lookup.cancel()
+            if self.metadata is None:
+                if self.preview_key is None:self.title.setText('영상 정보 확인 대기')
+                self.info.setText('재생시간 —  |  용량 —')
         self.cancel.clear(); self.set_busy(True,cancelable); self.status.setText('●  '+label);self.phase.setText(label)
         def work():
             try:
@@ -282,23 +306,75 @@ class Window(QMainWindow):
             except Exception as e:self.emit('log',str(e)); self.emit('done','실패 — 로그 확인')
         threading.Thread(target=work,daemon=True).start();return True
     def auto_preview(self):
-        if not self.busy and self.job(True):self.preview(True)
+        self.preview(True)
+
     def preview(self,quiet=False):
-        j=self.job(quiet)
-        if not j:return
-        if self.busy or self.preview_key==j[0]:return
-        self.title.setText('영상 정보를 불러오는 중…')
-        def work():
-            self.ensure_engine(); cmd=engine.base_command(url=j[0],metadata=True)+['--skip-download','--dump-single-json','--',engine.normalize_url(j[0])]
-            r=subprocess.run(cmd,capture_output=True,text=True,encoding='utf-8',errors='replace',creationflags=engine.FLAGS,timeout=90)
-            if r.returncode: raise RuntimeError(r.stderr)
-            x=json.loads(r.stdout); duration=engine.duration_label(x); data=b''
-            if (x.get('thumbnail') or '').startswith('https://'):
-                try:
-                    with engine.request(x['thumbnail']) as f:data=f.read(4*1024*1024)
-                except Exception:pass
-            self.emit('preview',(j[0],x,data))
-        self.launch('영상 정보 확인 중',work)
+        url = self.url.text().strip()
+        if self.busy:
+            return
+        if not engine.valid_url(url):
+            if not quiet:
+                QMessageBox.warning(self, '입력 확인', '유효한 HTTP(S) 영상 주소를 입력하세요.')
+            return
+        self.preview_timer.stop()
+        if self.lookup.url == url and not self.lookup.failed:
+            if self.metadata is None or time.monotonic() < self.preview_expires:
+                return
+        if self.preview_key != url:
+            self.title.setText('영상 정보를 불러오는 중…')
+        self.metadata = None
+        self.info.setText('재생시간·화질 확인 중…')
+        entry = self.lookup.start(url)
+        if entry:
+            self.show_preview(entry)
+
+    def show_preview(self, entry):
+        url = self.lookup.url
+        details = entry.details
+        self.single_transfer_until.pop(url, None)
+        if details['single_transfer']:
+            self.single_transfer_until[url] = entry.expires
+            if len(self.single_transfer_until) > 64:
+                self.single_transfer_until.pop(next(iter(self.single_transfer_until)))
+        title = details['title'] or (self.title.text() if self.preview_key == url else url)
+        self.preview_key = url
+        self.preview_expires = 0 if details['live'] else entry.expires
+        self.metadata = details
+        self.title.setText(title)
+        self.title.setToolTip(title)
+        self.set_formats(details)
+        if entry.image:
+            self.show_preview_image(entry.image)
+        else:
+            self.lookup.fetch_image(details['thumbnail'])
+
+    def show_preview_image(self, data):
+        pix = QPixmap()
+        if pix.loadFromData(data):
+            self.preview_original = pix
+            self.scale_preview()
+            entry = self.lookup.recent.get(self.lookup.key)
+            if entry and len(data) <= 512 * 1024:
+                entry.image = data
+
+    def preview_event(self, token, kind, data):
+        if token is not self.lookup.token:
+            return
+        if kind == 'details':
+            self.show_preview(self.lookup.remember(data))
+        elif kind == 'title' and self.metadata is None:
+            self.preview_key = self.lookup.url
+            self.title.setText(data)
+            self.title.setToolTip(data)
+        elif kind == 'image':
+            self.show_preview_image(data)
+        elif kind == 'error':
+            self.lookup.failed = True
+            if self.preview_key is None:
+                self.title.setText('영상 정보를 확인하지 못했습니다.')
+            self.info.setText('상세 정보 조회 실패 · 영상 정보 버튼으로 다시 시도')
+            self.log.appendPlainText(data)
+
     def thumbnail_only(self):
         if self.busy:return
         j=self.job()
@@ -906,15 +982,27 @@ class Window(QMainWindow):
             self.emit('log','필수 도구 확인 완료. 재시작 없이 다운로드를 다시 시도할 수 있습니다.')
         self.launch('필수 도구 설치 중',work)
     def ensure_engine(self):
-        engine.engine_ready()
-        if not self.engine_checked:
-            self.engine_checked=True
-            if self.auto_enabled:
-                try:self.emit('log',engine.engine_ready(True))
-                except Exception as e:self.update_log('엔진 자동 업데이트 실패 (기존 엔진 사용): '+str(e))
+        with self.engine_lock:
+            engine.engine_ready()
+            self.try_engine_update()
+
+    def try_engine_update(self):
+        if self.engine_checked or not self.auto_enabled:
+            return False
+        self.engine_checked = True
+        try:
+            before = engine.ENGINE.stat()
+            self.emit('log', engine.engine_ready(True))
+            after = engine.ENGINE.stat()
+            return (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            self.update_log('엔진 자동 업데이트 실패 (기존 엔진 사용): ' + str(exc))
+            return False
+
     def update_engine(self):
         def work():
-            result=engine.engine_ready(True);self.engine_checked=True;self.update_log(result)
+            with self.engine_lock:
+                result=engine.engine_ready(True);self.engine_checked=True;self.update_log(result)
         self.launch('엔진 업데이트',work)
     def update_log(self,message):
         updater.log_line(engine.HOME,message);self.emit('log',message)
@@ -986,17 +1074,7 @@ class Window(QMainWindow):
             elif k=='speed_history':
                 self.speed_history=v;self.persist_preferences()
             elif k=='preview':
-                key,x,data=v
-                if key==self.url.text().strip():
-                    self.single_transfer_until.pop(key, None)
-                    if turbo.skip_split_probe(x):
-                        self.single_transfer_until[key] = time.monotonic() + 120
-                        if len(self.single_transfer_until) > 64:
-                            self.single_transfer_until.pop(next(iter(self.single_transfer_until)))
-                    self.preview_key=key;self.metadata=x;title=x.get('title') or key;self.title.setText(title);self.title.setToolTip(title);self.set_formats(x)
-                    pix=QPixmap()
-                    if data and pix.loadFromData(data):
-                        self.preview_original=pix;self.scale_preview()
+                self.preview_event(*v)
             elif k=='row':
                 i, state = v
                 job, title, previous = self.jobs[i]
@@ -1014,7 +1092,6 @@ class Window(QMainWindow):
             elif k=='done':
                 self.paint_batch();self.batch=None
                 self.set_busy(False);self.status.setText('●  '+v);self.phase.setText(v);self.transfer.setText('속도 —  |  남은 시간 —');self.refresh_tools()
-                if v.startswith('실패') and self.preview_key is None and self.title.text()=='영상 정보를 불러오는 중…':self.title.setText('정보 확인 실패 — 로그 확인')
             elif k=='compression_result':
                 QTimer.singleShot(0, lambda text=v: QMessageBox.information(self, '무손실 압축 결과', text))
             elif k=='edit_saved':
@@ -1038,7 +1115,8 @@ class Window(QMainWindow):
                     Path(v[1]).unlink(missing_ok=True);self.update_log('업데이트 교체 실패: '+str(e));QMessageBox.warning(self,'업데이트 실패',str(e))
         if logs:self.log.appendPlainText('\n'.join(logs))
         if count_changed:self.update_count()
-        if self.pending_update and not self.busy and not self.update_prompt and not self.editor_open:
+        reading_preview = self.lookup.url is not None and self.metadata is None and not self.lookup.failed
+        if self.pending_update and not self.busy and not self.update_prompt and not self.editor_open and not reading_preview:
             info=self.pending_update;self.pending_update=None;self.apply_update(info)
     def save(self):
         engine.HOME.mkdir(parents=True,exist_ok=True)
@@ -1046,6 +1124,8 @@ class Window(QMainWindow):
     def closeEvent(self,event):
         if self.busy and not self.allow_close:
             QMessageBox.information(self,'작업 중','작업이 끝난 뒤 종료하세요. 다운로드는 취소할 수 있습니다.');event.ignore();return
+        self.preview_timer.stop()
+        self.lookup.close()
         try:self.save()
         except OSError as e:QMessageBox.warning(self,'설정 저장 실패',str(e))
         event.accept()

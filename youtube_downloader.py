@@ -3,7 +3,7 @@ import ipaddress, hashlib, io, json, os, queue, re, shutil, subprocess, sys, thr
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-VERSION = '4.2.0'
+VERSION = '4.2.1'
 REPO = 'ericalapiestral-hash/youtube-downloader'
 HOME = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'YouTubeDownloader'
 ENGINE = HOME / 'yt-dlp.exe'
@@ -130,8 +130,8 @@ def version(s):
     m = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', s)
     return tuple(map(int,m.groups())) if m else None
 
-def request(url):
-    return urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Connector/'+VERSION,'Accept':'application/vnd.github+json' if 'api.github.com' in url else '*/*'}),timeout=30)
+def request(url,timeout=30):
+    return urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Connector/'+VERSION,'Accept':'application/vnd.github+json' if 'api.github.com' in url else '*/*'}),timeout=timeout)
 
 def release(repo):
     with request('https://api.github.com/repos/'+repo+'/releases/latest') as r:
@@ -225,13 +225,18 @@ def package_dirs(name):
             if os.environ.get(key):yield Path(os.environ[key])/'ffmpeg'/'bin'
         if os.environ.get('SystemDrive'):yield Path(os.environ['SystemDrive']+'\\')/'ffmpeg'/'bin'
 
+def tool_locations(name):
+    exe=name+'.exe' if os.name=='nt' else name
+    yield shutil.which(name)
+    yield shutil.which(name+'.exe')
+    for folder in registry_paths():
+        yield Path(folder)/exe
+    for folder in package_dirs(name):
+        yield folder/exe
+
 def tool_candidates(name):
     seen=set()
-    exe=name+'.exe' if os.name=='nt' else name
-    paths=[shutil.which(name),shutil.which(name+'.exe')]
-    paths += [str(Path(p)/exe) for p in registry_paths()]
-    paths += [str(p/exe) for p in package_dirs(name)]
-    for value in paths:
+    for value in tool_locations(name):
         if not value:continue
         try:
             p=Path(value).resolve(strict=True)

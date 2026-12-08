@@ -1,4 +1,6 @@
 import json
+import io
+import sys
 import os
 import tempfile
 import threading
@@ -12,6 +14,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QUrl
 import shiboken6
 from retro_ui import Window
 import youtube_downloader as engine
+import media_preview
 
 class RetroUITests(unittest.TestCase):
     @classmethod
@@ -227,6 +230,116 @@ class RetroUITests(unittest.TestCase):
             dialog.reject()
             self.dispose(dialog)
 
+    def until(self, ready):
+        deadline = time.monotonic() + 8
+        while not ready() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.assertTrue(ready())
+
+    def test_pasted_url_shows_details_before_cover_and_reuses_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'settings.json'
+            config.write_text(json.dumps({'auto': False, 'folder': directory}))
+            with patch.object(engine, 'CONFIG', config):
+                window = Window()
+            cover_started, release_cover = threading.Event(), threading.Event()
+            def slow_cover(*args, **kwargs):
+                cover_started.set()
+                release_cover.wait(6)
+                return io.BytesIO(b'')
+            video = dict(title='Fixture', duration=65, id='1', thumbnail='https://example.org/cover.jpg',
+                         formats=[{'height': 1080}, {'height': 720}])
+            url = 'https://example.org/video.mp4'
+            try:
+                with patch.object(engine, 'engine_ready') as prepare, \
+                     patch.object(media_preview, 'extract', return_value=media_preview.display_info(video)) as inspect, \
+                     patch.object(engine, 'request', side_effect=slow_cover):
+                    window.auto_enabled = True
+                    self.app.clipboard().setText(url)
+                    window.paste()
+                    self.assertEqual(window.preview_timer.interval(), 0)
+                    self.until(lambda: cover_started.is_set())
+                    self.assertEqual(window.title.text(), 'Fixture')
+                    self.assertIn('1:05', window.info.text())
+                    self.assertGreaterEqual(window.quality.findText('720p'), 0)
+                    self.assertTrue(window.start_btn.isEnabled())
+                    window.add()
+                    self.assertEqual(window.jobs[0][1], 'Fixture')
+                    window.paste()
+                    self.until(lambda: window.metadata is not None)
+                    self.assertEqual(window.title.text(), 'Fixture')
+                    self.assertEqual(inspect.call_count, 1)
+                    prepare.assert_called_once_with()
+            finally:
+                release_cover.set()
+                with patch.object(engine, 'CONFIG', config), patch.object(engine, 'HOME', Path(directory)):
+                    window.close()
+                self.dispose(window)
+
+    def test_early_title_and_replaced_url_events(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'settings.json'
+            config.write_text(json.dumps({'auto': False, 'folder': directory}))
+            with patch.object(engine, 'CONFIG', config):
+                window = Window()
+            first = 'https://youtu.be/abcdefghijk'
+            second = 'https://example.org/two.mp4'
+            def extract(url, token, _kill):
+                if url == first:
+                    token.wait(6)
+                    return None
+                return media_preview.display_info({'title': 'Second', 'duration': 2})
+            try:
+                with patch.object(engine, 'engine_ready'), patch.object(media_preview, 'extract', side_effect=extract), \
+                     patch.object(engine, 'request', return_value=io.BytesIO(b'{"title":"First"}')):
+                    window.url.setText(first)
+                    self.until(lambda: window.title.text() == 'First')
+                    self.assertIsNone(window.metadata)
+                    self.assertTrue(window.url.isEnabled())
+                    first_token = window.lookup.token
+                    window.url.setText(second)
+                    self.until(lambda: window.metadata is not None)
+                    self.assertTrue(first_token.is_set())
+                    window.preview_event(first_token, 'error', 'old error')
+                    window.preview_event(first_token, 'details', media_preview.display_info({'title':'old video'}))
+                    window.preview_event(window.lookup.token, 'title', 'late short title')
+                    self.assertEqual(window.title.text(), 'Second')
+                    self.assertEqual(window.preview_key, second)
+                    self.assertNotIn('old error', window.log.toPlainText())
+            finally:
+                with patch.object(engine, 'CONFIG', config), patch.object(engine, 'HOME', Path(directory)):
+                    window.close()
+                self.dispose(window)
+
+    def test_starting_work_releases_running_preview_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'settings.json'
+            config.write_text(json.dumps({'auto': False, 'folder': directory}))
+            with patch.object(engine, 'CONFIG', config):
+                window = Window()
+            marker = root / 'extractor-started'
+            script = 'import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(30)'
+            try:
+                with patch.object(engine, 'engine_ready'), \
+                     patch.object(engine, 'base_command', return_value=[sys.executable, '-c', script, str(marker)]):
+                    window.url.setText('https://example.org/slow.mp4')
+                    self.until(marker.exists)
+                    self.assertFalse(window.busy)
+                    def work():
+                        with window.engine_lock:
+                            return 'foreground finished'
+                    self.assertTrue(window.launch('foreground', work))
+                    self.until(lambda: not window.busy)
+                    self.assertIn('foreground finished', window.status.text())
+                    self.assertIsNone(window.metadata)
+                    self.assertNotIn('실패', window.log.toPlainText())
+            finally:
+                with patch.object(engine, 'CONFIG', config), patch.object(engine, 'HOME', Path(directory)):
+                    window.close()
+                self.dispose(window)
+
     def test_recent_direct_preview_skips_probe_after_adding_to_queue(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / 'settings.json'
@@ -236,8 +349,10 @@ class RetroUITests(unittest.TestCase):
             try:
                 url = 'https://example.com/video.mp4'
                 window.url.setText(url)
-                window.emit('preview', (url, {'title': 'Direct video', 'direct': True}, b''))
-                window.poll()
+                details = media_preview.display_info({'title': 'Direct video', 'direct': True})
+                with patch.object(engine, 'engine_ready'), patch.object(media_preview, 'extract', return_value=details):
+                    window.preview()
+                    self.until(lambda: window.preview_key == url)
                 window.add()
                 self.assertFalse(window.url.text())
 
