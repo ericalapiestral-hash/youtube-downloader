@@ -46,3 +46,11 @@ class TurboTests(unittest.TestCase):
         self.assertNotIn('aria2c',turbo.downloader_args(16,'aria2c','twitch'))
         self.assertEqual(turbo.throughput_target(100),9e6)
         self.assertLess(turbo.throughput_target(50),9e6)
+
+    def test_x_post_uses_one_engine_with_protocol_routing(self):
+        profile = turbo.profile_for('X')
+        self.assertEqual(profile, 'x')
+        self.assertFalse(turbo.profile_policy(profile)['parallel'])
+        self.assertIn('aria2c', turbo.downloader_args(8, 'aria2c', profile))
+        self.assertIn('dash,m3u8:native', turbo.downloader_args(8, 'aria2c', profile))
+        self.assertIn('native', turbo.downloader_args(8, profile=profile))

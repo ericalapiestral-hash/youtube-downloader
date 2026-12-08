@@ -207,7 +207,14 @@ class Window(QMainWindow):
     def focus_url(self):
         if not self.busy:self.url.setFocus();self.url.selectAll()
     def help(self):
-        QMessageBox.information(self,'Connector / MONO','Alt+M 메뉴 · Ctrl+L URL · Enter 영상 정보 · Ctrl+Enter 대기열 추가\nF5 다운로드 · Ctrl+O 폴더 · Ctrl+E 편집 · Ctrl+J 자막 · Ctrl+, 설정 · Ctrl+T 테마\nDelete 선택 행 삭제 · F1 도움말\n다운로드 권한이 있는 영상에만 사용하세요.')
+        QMessageBox.information(
+            self, 'Connector / MONO',
+            'Alt+M 메뉴 · Ctrl+L URL · Enter 영상 정보 · Ctrl+Enter 대기열 추가\n'
+            'F5 다운로드 · Ctrl+O 폴더 · Ctrl+E 편집 · Ctrl+J 자막 · Ctrl+, 설정 · Ctrl+T 테마\n'
+            'Delete 선택 행 삭제 · F1 도움말\n'
+            'X(트위터) 동영상은 게시물의 공유 링크를 붙여넣으세요.\n'
+            '다운로드 권한이 있는 영상에만 사용하세요.',
+        )
     def toggle_log(self):
         self.log.setVisible(self.log.isHidden());self.persist_preferences()
     def refresh_tools(self):

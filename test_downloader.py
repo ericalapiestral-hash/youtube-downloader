@@ -97,6 +97,30 @@ class Tests(unittest.TestCase):
         self.assertIn('다시보기',e.media_kind('https://www.twitch.tv/videos/123'))
         self.assertEqual(e.normalize_url('https://chzzk.naver.com/clip/Ab_C-123?x=1'),'https://chzzk.naver.com/clips/Ab_C-123')
         self.assertEqual(e.normalize_url('https://vod.sooplive.co.kr/player/123/catchstory'),'https://vod.sooplive.com/player/123/catchstory')
+
+    def test_x_post_links(self):
+        from youtube_downloader import media_label
+
+        links = {
+            'https://x.com/Creator/status/123?s=20&t=share': 'https://x.com/i/status/123',
+            'https://www.twitter.com/Creator/status/123#share': 'https://x.com/i/status/123',
+            'https://mobile.twitter.com/i/web/status/123/video/2?s=20': 'https://x.com/i/status/123/video/2',
+            'https://twitter.com/statuses/123/photo/1/': 'https://x.com/i/status/123/photo/1',
+        }
+        for link, expected in links.items():
+            with self.subTest(link=link):
+                self.assertEqual(media_label(link), 'X · 게시물 동영상')
+                self.assertEqual(normalize_url(link), expected)
+
+        for link in (
+            'https://x.com/i/spaces/1234567890123',
+            'https://x.com/Creator/status/123/analytics',
+            'https://x.com:8443/Creator/status/123',
+            'https://x.com.example.org/Creator/status/123',
+        ):
+            with self.subTest(link=link):
+                self.assertEqual(normalize_url(link), link)
+
     def test_clip_command_and_plugin(self):
         import tempfile
         from pathlib import Path

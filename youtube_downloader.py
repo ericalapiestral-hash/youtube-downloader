@@ -3,7 +3,7 @@ import ipaddress, hashlib, io, json, os, queue, re, shutil, subprocess, sys, thr
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-VERSION = '4.1.1'
+VERSION = '4.1.2'
 REPO = 'ericalapiestral-hash/youtube-downloader'
 HOME = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'YouTubeDownloader'
 ENGINE = HOME / 'yt-dlp.exe'
@@ -24,6 +24,16 @@ PLATFORMS = (
     ('Bilibili', ('bilibili.com','bilibili.tv','b23.tv')),
     ('Dailymotion', ('dailymotion.com','dai.ly')),
     ('Facebook', ('facebook.com','fb.watch')),
+)
+
+_X_POST_HOSTS = {
+    prefix + domain
+    for domain in ('x.com', 'twitter.com')
+    for prefix in ('', 'www.', 'm.', 'mobile.')
+}
+_X_POST_PATH = re.compile(
+    r'/(?:i/web/status|[A-Za-z0-9_]+/status|statuses)/(?P<id>[0-9]+)'
+    r'(?P<attachment>/(?:video|photo)/[0-9]+)?/?'
 )
 
 def valid_url(s):
@@ -74,6 +84,8 @@ def media_kind(s):
     if platform=='Kick':
         if p.startswith('/clips/') or '/clip/' in p or 'clip=' in u.query:return '클립'
         if '/videos/' in p:return '다시보기 / VOD'
+    if platform == 'X' and _X_POST_PATH.fullmatch(u.path):
+        return '게시물 동영상'
     return '영상'
 
 def media_label(s):
@@ -84,12 +96,22 @@ def is_clip(s):
     return '클립' in media_kind(s)
 
 def normalize_url(s):
-    # The current official SOOP extractor uses the .com VOD hostname.
     if not valid_url(s):
         raise ValueError('유효한 HTTP(S) 영상 주소가 아닙니다.')
-    u=urlparse(s)
+    u = urlparse(s)
+    default_port = 443 if u.scheme == 'https' else 80
+    if (
+        u.hostname.rstrip('.') in _X_POST_HOSTS
+        and u.port in (None, default_port)
+        and not u.params
+        and (post := _X_POST_PATH.fullmatch(u.path))
+    ):
+        # Keep the media index when a public share link selects one attachment.
+        attachment = post['attachment'] or ''
+        return f"https://x.com/i/status/{post['id']}{attachment}"
     if u.hostname in ('chzzk.naver.com','clip.chzzk.naver.com') and re.fullmatch(r'/clips?/[\w-]+/?',u.path):
         return 'https://chzzk.naver.com/clips/'+u.path.strip('/').split('/')[-1]
+    # The current official SOOP extractor uses the .com VOD hostname.
     if u.hostname in ('vod.sooplive.co.kr','vod.afreecatv.com') and re.fullmatch(r'/(?:player|PLAYER/STATION)/\d+/?(?:catchstory/?)?',u.path):
         return urlunparse(u._replace(scheme='https',netloc='vod.sooplive.com'))
     return s

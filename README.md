@@ -14,6 +14,7 @@ Windows 10/11 x64용 다중 플랫폼 영상 다운로드 GUI. YouTube, 치지�
 - SOOP: `https://vod.sooplive.com/player/123456` (구 .co.kr / afreecatv VOD 주소 자동 변환)
 - Twitch: `https://www.twitch.tv/videos/123456`
 - Kick: `https://kick.com/CHANNEL/videos/VIDEO_ID`
+- X(트위터): `https://x.com/USER/status/POST_ID` 또는 기존 `twitter.com` 게시물 주소
 - 기타 HTTP(S) 영상 주소: yt-dlp가 추출을 시도합니다.
 
 플랫폼 자동 표시, MP4 및 MP3/M4A/WAV, 화질 선택, 썸네일, 예상 용량, 대기열, HLS 재시도 및 분할 VOD 결합을 제공합니다. 일부 분할 영상은 코덱 또는 해상도 차이로 합치기 실패할 수 있습니다. 화질 정보가 없는 원본 영상은 선택한 해상도를 확인할 수 없을 수 있습니다. 실시간 방송 녹화는 별도로 보장하지 않습니다.
@@ -74,3 +75,6 @@ Pin PySide6 6.8.3 to avoid unbounded Qt dependency changes. Explicitly release t
 
 ## 4.1.1 Compact navigation
 기본 화면은 영상 추출입니다. 상단 좌측의 세 줄 햄버거 아이콘 또는 Alt+M을 눌러 Extract, Studio, Subtitle을 선택합니다. 기존 상단 작업 공간 버튼과 메뉴 바를 제거하고 도구/설정/보기/도움말을 햄버거 메뉴에 통합했습니다. Studio/Subtitle은 기존 독립 작업 창으로 열리며 닫으면 추출 화면으로 돌아옵니다. 작업 중 편집 진입은 비활성화됩니다. 다운로드 및 편집 엔진 변경 없음.
+
+## 4.1.2 X(트위터) 영상 다운로드
+Extract에 공개 동영상 게시물의 공유 링크를 붙여넣고 MP4, 음원 또는 썸네일을 선택할 수 있습니다. `/video/2`처럼 영상 번호가 지정된 링크는 해당 첨부 영상을 선택합니다. X 전용 프로필은 게시물의 동영상을 yt-dlp 단일 작업으로 처리합니다. HTTP는 Aria2c(설치된 경우), HLS는 네이티브 엔진을 사용합니다.

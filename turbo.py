@@ -11,8 +11,16 @@ MODES=(1,2,4,8,16,32)
 
 def profile_for(platform,clip=False):
     """Choose independently tuned strategies, without overriding site access rules."""
-    if clip:return 'clip'
-    return {'YouTube':'youtube','치지직':'chzzk','SOOP':'soop','Twitch':'twitch','Kick':'kick'}.get(platform,'generic')
+    if clip:
+        return 'clip'
+    return {
+        'YouTube': 'youtube',
+        '치지직': 'chzzk',
+        'SOOP': 'soop',
+        'Twitch': 'twitch',
+        'Kick': 'kick',
+        'X': 'x',
+    }.get(platform, 'generic')
 
 def profile_policy(profile):
     # Replay platforms retain their known-good 3.5 transfer path.
@@ -22,6 +30,7 @@ def profile_policy(profile):
         'soop':dict(label='SOOP · 다시보기 / 분할 VOD',parallel=True,aria=True),
         'twitch':dict(label='Twitch · HLS 네이티브',parallel=False,aria=False),
         'kick':dict(label='Kick · HLS 네이티브',parallel=False,aria=False),
+        'x':dict(label='X · 단일 엔진 / 게시물 동영상',parallel=False,aria=True),
         'clip':dict(label='클립 · 원본 범위 보존',parallel=False,aria=False),
         'generic':dict(label='일반 영상 · 프로토콜 자동 선택',parallel=True,aria=True),
     }.get(profile,dict(label='일반 영상',parallel=True,aria=True))
