@@ -1,7 +1,7 @@
 """Dedicated subtitle workspace with Unicode cue table and playback."""
 import json,subprocess
 from pathlib import Path
-from PySide6.QtCore import Qt,QUrl
+from PySide6.QtCore import QSignalBlocker,Qt,QUrl
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QPushButton,QTableWidget,QTableWidgetItem,QHeaderView,QSplitter,QWidget,QSlider,QFontComboBox,QSpinBox,QComboBox,QFileDialog,QMessageBox,QAbstractItemView)
 from PySide6.QtMultimedia import QMediaPlayer,QAudioOutput
@@ -12,6 +12,7 @@ import subtitle_model as sub
 class SubtitleDialog(QDialog):
     def __init__(self,parent,ffdir,source=None,folder=None):
         super().__init__(parent);self.ffdir=ffdir;self.folder=folder or str(Path.home());self.source=None;self.info=None;self.result_data=None;self.dirty=False
+        self.preview_cues = []
         self.setWindowTitle('Connector Subtitle');self.resize(1050,760);self.setMinimumSize(660,550)
         root=QVBoxLayout(self);root.setContentsMargins(16,16,16,16);root.setSpacing(10)
         def btn(layout,text,fn):
@@ -36,7 +37,7 @@ class SubtitleDialog(QDialog):
         row=QHBoxLayout();btn(row,'선택 자막 위치로 이동',self.go);btn(row,'시간순 정렬',self.sort);r.addLayout(row)
         self.note=QLabel('한국어 · 日本語 · English 등 Unicode 입력 지원\n시간: HH:MM:SS.mmm · 셀을 더블 클릭해 편집',objectName='muted');self.note.setWordWrap(True);r.addWidget(self.note);split.addWidget(right);split.setSizes([480,570])
         row=QHBoxLayout();self.mode=QComboBox();self.mode.addItem('영상에 자막 입히기 · MP4','burn');self.mode.addItem('선택형 자막 포함 · MKV','soft');row.addWidget(self.mode,1);self.export=btn(row,'영상 내보내기',self.submit);self.export.setObjectName('primary');self.export.setEnabled(False);btn(row,'닫기',self.reject);root.addLayout(row)
-        self.table.itemChanged.connect(self.changed);self.player.positionChanged.connect(self.position_changed);self.player.durationChanged.connect(lambda d:self.seek.setRange(0,int(d)));self.player.errorOccurred.connect(lambda *_:self.note.setText('미리보기 코덱 오류 · FFmpeg 내보내기는 별도 가능'))
+        self.table.itemChanged.connect(self.table_changed);self.player.positionChanged.connect(self.position_changed);self.player.durationChanged.connect(lambda d:self.seek.setRange(0,int(d)));self.player.errorOccurred.connect(lambda *_:self.note.setText('미리보기 코덱 오류 · FFmpeg 내보내기는 별도 가능'))
         for signal in (self.font.currentFontChanged,self.size.valueChanged,self.outline.valueChanged,self.color.currentIndexChanged,self.position.currentIndexChanged):signal.connect(self.changed)
         if source and Path(source).suffix.lower() in edit.VIDEO:self.load_video(source)
     def style(self):
@@ -46,6 +47,22 @@ class SubtitleDialog(QDialog):
     def insert(self,c):
         i=self.table.rowCount();self.table.insertRow(i)
         for j,v in enumerate((sub.stamp(c['start']),sub.stamp(c['end']),c['text'])):self.table.setItem(i,j,QTableWidgetItem(v))
+    def table_changed(self, *_):
+        cues = []
+        for row in range(self.table.rowCount()):
+            start, end, text = (self.table.item(row, column) for column in range(3))
+            if start is None or end is None or text is None:
+                continue
+            try:
+                start_ms = sub.parse_time(start.text())
+                end_ms = sub.parse_time(end.text())
+            except ValueError:
+                continue
+            if start_ms < end_ms:
+                cues.append((start_ms, end_ms, text.text()))
+        self.preview_cues = cues
+        self.changed()
+
     def changed(self,*_):
         self.dirty=True;self.position_changed(self.player.position())
     def load_video(self,p):
@@ -66,20 +83,21 @@ class SubtitleDialog(QDialog):
     def position_changed(self,p):
         self.time.setText(sub.stamp(p))
         if not self.seek.isSliderDown():self.seek.setValue(p)
-        texts=[]
-        for i in range(self.table.rowCount()):
-            try:
-                a,b,t=[self.table.item(i,j).text() for j in range(3)]
-                if sub.parse_time(a)<=p<sub.parse_time(b):texts.append(t)
-            except (ValueError,AttributeError):continue
+        texts = [text for start, end, text in self.preview_cues if start <= p < end]
         self.preview.setText('\n'.join(texts) or '—')
         self.preview.setFont(QFont(self.font.currentFont().family(),max(10,self.size.value()//3)))
     def add(self):
         if self.table.rowCount()>=sub.MAX_CUES:return
-        a=self.player.position();self.insert(sub.cue(a,a+3000,'새 자막'));self.table.selectRow(self.table.rowCount()-1);self.changed()
+        a = self.player.position()
+        with QSignalBlocker(self.table):
+            self.insert(sub.cue(a, a + 3000, '새 자막'))
+        self.table.selectRow(self.table.rowCount() - 1)
+        self.table_changed()
     def remove(self):
         i=self.table.currentRow()
-        if i>=0:self.table.removeRow(i);self.changed()
+        if i >= 0:
+            self.table.removeRow(i)
+            self.table_changed()
     def set_time(self,col):
         i=self.table.currentRow()
         if i>=0:self.table.item(i,col).setText(sub.stamp(self.player.position()))
@@ -89,12 +107,11 @@ class SubtitleDialog(QDialog):
             try:self.player.setPosition(sub.parse_time(self.table.item(i,0).text()))
             except ValueError as e:QMessageBox.warning(self,'싱크',str(e))
     def replace_rows(self,rows):
-        self.table.blockSignals(True)
-        try:
+        with QSignalBlocker(self.table):
             self.table.setRowCount(0)
-            for c in rows:self.insert(c)
-        finally:self.table.blockSignals(False)
-        self.changed()
+            for cue in rows:
+                self.insert(cue)
+        self.table_changed()
     def sort(self):
         try:self.replace_rows(sorted(self.rows(),key=lambda c:c['start']))
         except ValueError as e:QMessageBox.warning(self,'자막',str(e))

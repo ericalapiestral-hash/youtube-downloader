@@ -21,6 +21,18 @@ class TurboTests(unittest.TestCase):
         self.assertIsNone(turbo.separate_formats(dict(info,is_live=True)))
         self.assertIsNone(turbo.separate_formats(dict(info,entries=[{}])))
 
+    def test_preview_rules_out_split_only_for_known_formats(self):
+        muxed = {'vcodec': 'h264', 'acodec': 'aac'}
+        video = {'vcodec': 'h264', 'acodec': 'none'}
+        audio = {'vcodec': 'none', 'acodec': 'aac'}
+        self.assertTrue(turbo.skip_split_probe({'direct': True}))
+        self.assertTrue(turbo.skip_split_probe({'entries': [{}]}))
+        self.assertTrue(turbo.skip_split_probe({'is_live': True}))
+        self.assertTrue(turbo.skip_split_probe({'formats': [muxed, muxed]}))
+        self.assertFalse(turbo.skip_split_probe({'formats': [video, audio]}))
+        self.assertFalse(turbo.skip_split_probe({'formats': [muxed, {}]}))
+        self.assertFalse(turbo.skip_split_probe({}))
+
     def test_maximum_100mbps(self):
         self.assertEqual(turbo.initial_connections('maximum',{},'host',32,100),16)
         self.assertEqual(turbo.next_connections(16,9.2e6,{},False,32,100,'maximum'),32)

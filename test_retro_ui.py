@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QCoreApplication, QEvent, QUrl
@@ -123,3 +123,102 @@ class RetroUITests(unittest.TestCase):
                 self.assertEqual(dialog.rows()[0]['text'],'日本語 / 한국어')
             finally:
                 dialog.dirty=False;dialog.reject();self.dispose(dialog)
+
+    def test_subtitle_preview_updates_on_edits_and_seeks(self):
+        from subtitle_model import cue
+        from subtitle_ui import SubtitleDialog
+
+        dialog = SubtitleDialog(None, '.')
+        try:
+            dialog.replace_rows([cue(0, 2000, '日本語'), cue(1000, 3000, '한국어')])
+            with patch('subtitle_ui.sub.parse_time', side_effect=AssertionError('Playback reparsed a cue')):
+                dialog.position_changed(1500)
+                self.assertEqual(dialog.preview.text(), '日本語\n한국어')
+                dialog.position_changed(2000)
+                self.assertEqual(dialog.preview.text(), '한국어')
+                dialog.position_changed(500)
+                self.assertEqual(dialog.preview.text(), '日本語')
+
+            dialog.table.item(0, 2).setText('English')
+            dialog.table.item(1, 0).setText('invalid')
+            dialog.position_changed(1500)
+            self.assertEqual(dialog.preview.text(), 'English')
+
+            dialog.table.selectRow(0)
+            dialog.remove()
+            dialog.position_changed(1500)
+            self.assertEqual(dialog.preview.text(), '—')
+
+            dialog.replace_rows([cue(0, 2000, 'Replacement')])
+            dialog.position_changed(1500)
+            self.assertEqual(dialog.preview.text(), 'Replacement')
+        finally:
+            dialog.dirty = False
+            dialog.reject()
+            self.dispose(dialog)
+
+    def test_recent_direct_preview_skips_probe_after_adding_to_queue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'settings.json'
+            config.write_text(json.dumps({'auto': False, 'folder': directory}))
+            with patch.object(engine, 'CONFIG', config):
+                window = Window()
+            try:
+                url = 'https://example.com/video.mp4'
+                window.url.setText(url)
+                window.emit('preview', (url, {'title': 'Direct video', 'direct': True}, b''))
+                window.poll()
+                window.add()
+                self.assertFalse(window.url.text())
+
+                window.ensure_engine = Mock()
+                window.ensure_aria = Mock(return_value=None)
+                window.inspect_selection = Mock(return_value=None)
+                window.media_command = Mock(return_value=['yt-dlp'])
+                window.run_transfer = Mock(return_value={'rc': 0, 'transient': False, 'throttle': False})
+                window.launch = lambda _label, work, _cancelable: work()
+
+                with patch('retro_ui.time.monotonic', return_value=window.single_transfer_until[url] - 1):
+                    window.start()
+                window.inspect_selection.assert_not_called()
+
+                with patch('retro_ui.time.monotonic', return_value=window.single_transfer_until[url]):
+                    window.start()
+                window.inspect_selection.assert_called_once_with(url, window.jobs[0][0][1], 'MP4')
+            finally:
+                window.poll_timer.stop()
+                window.preview_timer.stop()
+                self.dispose(window)
+
+    def test_aria_is_checked_after_native_jobs_and_only_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'settings.json'
+            config.write_text(json.dumps({'auto': False, 'folder': directory}))
+            with patch.object(engine, 'CONFIG', config):
+                window = Window()
+            try:
+                window.ensure_engine = Mock()
+                window.inspect_selection = Mock(return_value=None)
+                window.launch = lambda _label, work, _cancelable: work()
+                calls = []
+
+                def ensure_aria():
+                    calls.append('aria-check')
+                    return 'aria2c'
+
+                def transfer(command, *_):
+                    calls.append(tuple(command))
+                    return {'rc': 0, 'transient': False, 'throttle': False}
+
+                window.ensure_aria = ensure_aria
+                window.run_transfer = transfer
+                window.media_command = lambda url, _q, _k, _d, _r, _n, aria: [url, aria]
+                native = 'https://www.twitch.tv/videos/123'
+                http = 'https://www.youtube.com/watch?v=example'
+                todo = [(i, (url, '720p', 'MP4', directory, False)) for i, url in enumerate((native, http, http))]
+                window.download(todo)
+                self.assertEqual(calls, [(native, None), 'aria-check', (http, 'aria2c'), (http, 'aria2c')])
+            finally:
+                window.poll_timer.stop()
+                window.preview_timer.stop()
+                self.dispose(window)

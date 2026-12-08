@@ -115,6 +115,23 @@ def next_connections(n,avg,previous,failed,cap,line_mbps,mode='adaptive'):
         return min(cap,next((x for x in MODES if x>n),cap))
     return min(cap,n)
 
+def skip_split_probe(info):
+    """A preview can rule out split transfers even without selecting a quality."""
+    if info.get('direct') is True or info.get('entries') or info.get('is_live') or info.get('live_status') == 'is_live':
+        return True
+    formats = info.get('formats')
+    if not isinstance(formats, list) or not formats:
+        return False
+    if len(formats) == 1:
+        return isinstance(formats[0], dict)
+    return all(
+        isinstance(fmt, dict)
+        and fmt.get('vcodec') not in (None, 'none')
+        and fmt.get('acodec') not in (None, 'none')
+        for fmt in formats
+    )
+
+
 def separate_formats(info):
     """Only split known, non-DRM, single video with two distinct selected formats."""
     if info.get('entries') or info.get('is_live') or info.get('live_status')=='is_live':return None

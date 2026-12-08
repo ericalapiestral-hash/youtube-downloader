@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 
@@ -71,6 +72,7 @@ class Window(QMainWindow):
     def __init__(self):
         super().__init__()
         self.events=queue.Queue(); self.busy=False; self.cancel=threading.Event(); self.proc=None; self.jobs=[]; self.preview_key=None; self.allow_close=False; self.metadata=None; self.job_progress={}; self.completed_files={}; self.shortcuts=[]; self.tools_dialog=None; self.editor_open=False; self.checking_update=False; self.pending_update=None; self.update_prompt=False; self.engine_checked=False; self.active_procs=set(); self.proc_lock=threading.Lock(); self.speed_history={}; self.aria_attempted=False
+        self.single_transfer_until = {}
         try: self.cfg=json.loads(engine.CONFIG.read_text(encoding='utf-8'))
         except (OSError,ValueError): self.cfg={}
         if not isinstance(self.cfg,dict): self.cfg={}
@@ -528,9 +530,11 @@ class Window(QMainWindow):
         cap=engine.fragment_count(self.cfg.get('fragments',32))
         line_mbps=max(10,min(1000,int(self.cfg.get('line_mbps',500))))
         parallel=bool(self.cfg.get('parallel_media',True))
+        single_transfer_until = self.single_transfer_until.copy()
         def work():
             self.ensure_engine();failures=0
-            aria=self.ensure_aria() if not self.cancel.is_set() and any(j[2]!=thumbnail_support.KIND for _,j in todo) else None
+            aria = None
+            aria_checked = False
             for i,(u,q,k,d,with_thumbnail) in todo:
                 if self.cancel.is_set():break
                 self.emit('row',(i,'다운로드 중'));self.emit('job_progress',(i,0));self.emit('progress',0);self.emit('log',u);self.emit('log','콘텐츠: '+engine.media_label(u))
@@ -541,9 +545,6 @@ class Window(QMainWindow):
                 # but not across platforms or clip/replay strategies.
                 host=profile if profile!='generic' else (urlparse(u).hostname or 'unknown')
                 n=1 if engine.is_clip(u) else turbo.initial_connections(mode,self.speed_history,host,cap,line_mbps)
-                job_aria=aria if policy['aria'] else None
-                self.emit('log','다운로드 프로필: '+policy['label'])
-                self.emit('log',f'가속 모드: {n}개 · HTTP { "Aria2c" if job_aria else "native" } · HLS/DASH native')
                 try:
                     Path(d).mkdir(parents=True,exist_ok=True)
                     if k==thumbnail_support.KIND:
@@ -551,8 +552,18 @@ class Window(QMainWindow):
                         if self.cancel.is_set():self.emit('row',(i,'취소'));break
                         self.emit('file',(i,str(paths[0])));self.emit('progress',100);self.emit('job_progress',(i,100));self.emit('row',(i,'완료'))
                         continue
+                    if policy['aria'] and not aria_checked:
+                        aria = self.ensure_aria()
+                        aria_checked = True
+                    if self.cancel.is_set():
+                        self.emit('row', (i, '취소'))
+                        break
+                    job_aria=aria if policy['aria'] else None
+                    self.emit('log','다운로드 프로필: '+policy['label'])
+                    self.emit('log',f'가속 모드: {n}개 · HTTP { "Aria2c" if job_aria else "native" } · HLS/DASH native')
                     result=None;slowed=False
-                    if parallel and policy['parallel'] and k=='MP4' and n>=4 and not engine.is_clip(u):
+                    needs_probe = time.monotonic() >= single_transfer_until.get(u, 0)
+                    if needs_probe and parallel and policy['parallel'] and k=='MP4' and n>=4:
                         try:info=self.inspect_selection(u,q,k)
                         except (OSError,subprocess.TimeoutExpired):info=None
                         ids=turbo.separate_formats(info or {})
@@ -777,6 +788,11 @@ class Window(QMainWindow):
             elif k=='preview':
                 key,x,data=v
                 if key==self.url.text().strip():
+                    self.single_transfer_until.pop(key, None)
+                    if turbo.skip_split_probe(x):
+                        self.single_transfer_until[key] = time.monotonic() + 120
+                        if len(self.single_transfer_until) > 64:
+                            self.single_transfer_until.pop(next(iter(self.single_transfer_until)))
                     self.preview_key=key;self.metadata=x;title=x.get('title') or key;self.title.setText(title);self.title.setToolTip(title);self.set_formats(x)
                     pix=QPixmap()
                     if data and pix.loadFromData(data):
