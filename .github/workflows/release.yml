@@ -33,6 +33,25 @@ jobs:
           ffprobe -version
           if ($LASTEXITCODE -ne 0) { throw 'FFprobe unavailable' }
       - run: python -m unittest discover -v
+      - name: Prepare the document conversion tools
+        shell: pwsh
+        run: |
+          $office = python -c 'import conversion_tools as c; print(c.office_path() or "")'
+          if (!$office) {
+            $installer = Join-Path $env:RUNNER_TEMP 'LibreOffice_26.8.3.1_Win_x86-64.msi'
+            $url = 'https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.3.1/win/x86_64/LibreOffice_26.8.3.1_Win_x86-64.msi'
+            curl.exe --fail --location --retry 2 --silent --show-error --output $installer $url
+            if ($LASTEXITCODE -ne 0) { throw 'LibreOffice download failed' }
+            if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne '0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94') {
+              throw 'LibreOffice checksum mismatch'
+            }
+            $process = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn /norestart' -f $installer) -Wait -PassThru
+            if ($process.ExitCode -notin (0, 3010)) { throw "LibreOffice installation failed ($($process.ExitCode))" }
+          }
+          python -c "import conversion_tools as c; print(c.install_rhwp(lambda: False))"
+          if ($LASTEXITCODE -ne 0) { throw 'rhwp installation failed' }
+      - name: Test actual HWP, PowerPoint, Excel and Word conversions
+        run: python document_conversion_checks.py
       - name: Read version
         id: version
         shell: pwsh

@@ -33,6 +33,9 @@ import connector_icon
 import thumbnail_support
 import media_edit
 import media_preview
+import conversion_tools
+import file_convert
+from conversion_ui import ConversionDialog
 from editor_ui import EditorDialog
 from studio_ui import StudioDialog
 import studio_model
@@ -168,6 +171,7 @@ class Window(QMainWindow):
         self.subtitle_action=self.workspace_menu.addAction('자막 편집  /  Subtitle',self.edit_subtitles)
         self.workspace_menu.addSeparator()
         self.quick_action=self.workspace_menu.addAction('빠른 자르기 / 변환',lambda:self.edit_media(True))
+        self.convert_action=self.workspace_menu.addAction('파일 형식 변환…', self.convert_local_files)
         self.compress_action=self.workspace_menu.addAction('영상 무손실 압축…',self.compress_media)
         self.workspace_menu.addAction('저장 폴더 열기',self.open_folder)
         self.workspace_menu.addAction('로그 보기',self.toggle_log)
@@ -199,7 +203,7 @@ class Window(QMainWindow):
         return b
     def prepare_workspace_menu(self):
         self.extract_action.setChecked(True)
-        for action in (self.studio_action,self.subtitle_action,self.quick_action,self.compress_action):action.setEnabled(not self.busy and not self.editor_open and not self.update_prompt)
+        for action in (self.studio_action,self.subtitle_action,self.quick_action,self.compress_action,self.convert_action):action.setEnabled(not self.busy and not self.editor_open and not self.update_prompt)
     def apply_theme(self,*_):
         dark=self.dark.isChecked()
         QApplication.instance().setStyleSheet(stylesheet(dark))
@@ -491,6 +495,80 @@ class Window(QMainWindow):
                 output=media_edit.publish(temp,dest,original)
                 self.emit('progress',100);self.emit('log','편집 파일 저장: '+str(output));self.emit('edit_saved',str(output))
         self.bar.setValue(0);self.launch('미디어 편집 중',work,True)
+
+    def convert_local_files(self):
+        if self.busy or self.editor_open or self.update_prompt:
+            return
+        source = None
+        row = self.table.currentRow()
+        if 0 <= row < len(self.jobs):
+            job = self.jobs[row][0]
+            source = engine.safe_completed_path(self.completed_files.get(job, ''), job[3])
+        paths = conversion_tools.tool_paths()
+        self.editor_open = True
+        try:
+            dialog = ConversionDialog(self, self.folder.text(), paths, source)
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            selections = dialog.result_data
+            dialog.deleteLater()
+        finally:
+            self.editor_open = False
+        if accepted and selections:
+            self.convert_files(*selections, paths)
+
+    def convert_files(self, entries, destination, install, paths):
+        def work():
+            unavailable = {}
+            for kind in install:
+                try:
+                    self.emit('transfer', conversion_tools.TOOL_NAMES[kind] + ' 설치 중…')
+                    paths[kind] = conversion_tools.install(
+                        kind, self.tracked_process, self.cancel.is_set, lambda text: self.emit('log', text))
+                except conversion_tools.Cancelled:
+                    return
+                except (OSError, ValueError) as exc:
+                    unavailable[kind] = str(exc)
+                    self.emit('log', str(exc))
+            successes = 0
+            failures = 0
+            messages = []
+            for index, (source, target) in enumerate(entries):
+                if self.cancel.is_set():
+                    break
+                name = Path(source).name
+                self.emit('transfer', f'{index + 1}/{len(entries)} · {name} → {target.upper()}')
+                def progress(ratio):
+                    self.emit('progress', 100 * (index + ratio) / len(entries))
+                try:
+                    kind = file_convert.backend(source)
+                    if kind is not None and not paths[kind]:
+                        raise ValueError(unavailable.get(kind, conversion_tools.TOOL_NAMES[kind] + ' 설치 필요'))
+                    outputs = file_convert.convert(source, target, destination, paths, self.tracked_process,
+                                                   self.cancel.is_set, progress)
+                    successes += 1
+                    messages.extend(str(path) for path in outputs)
+                    for path in outputs:
+                        self.emit('log', '변환 파일 저장 · ' + str(path))
+                except conversion_tools.Cancelled:
+                    break
+                except (OSError, ValueError) as exc:
+                    failures += 1
+                    message = f'{name} · 실패\n{exc}'
+                    messages.append(message)
+                    self.emit('log', message)
+                progress(1)
+            if messages:
+                self.emit('conversion_result', (successes, failures, '\n'.join(messages)))
+            if failures:
+                return f'변환 완료 {successes}개 · 실패 {failures}개'
+        self.bar.setValue(0)
+        self.launch('파일 형식 변환 중', work, True)
+
+    def show_conversion_result(self, successes, failures, details):
+        icon = QMessageBox.Icon.Warning if failures else QMessageBox.Icon.Information
+        message = QMessageBox(icon, '파일 형식 변환 결과', f'원본 {successes}개 변환 완료 · 실패 {failures}개', parent=self)
+        message.setDetailedText(details)
+        message.exec()
 
     def compress_media(self):
         if self.busy or self.editor_open or self.update_prompt:
@@ -1094,6 +1172,8 @@ class Window(QMainWindow):
                 self.set_busy(False);self.status.setText('●  '+v);self.phase.setText(v);self.transfer.setText('속도 —  |  남은 시간 —');self.refresh_tools()
             elif k=='compression_result':
                 QTimer.singleShot(0, lambda text=v: QMessageBox.information(self, '무손실 압축 결과', text))
+            elif k=='conversion_result':
+                QTimer.singleShot(0, lambda result=v: self.show_conversion_result(*result))
             elif k=='edit_saved':
                 answer=QMessageBox.question(self,'편집 완료','편집 파일을 저장했습니다.\n'+v+'\n파일을 열까요?')
                 if answer==QMessageBox.StandardButton.Yes:QDesktopServices.openUrl(QUrl.fromLocalFile(v))

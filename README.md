@@ -95,3 +95,21 @@ Extract 대기열에 영상을 추가하고 다운로드를 시작하면 기본 
 Extract에 링크를 붙여넣으면 바로 조회를 시작합니다. YouTube와 Vimeo의 지원 링크는 공식 oEmbed에서 제목을 먼저 받아올 수 있습니다. 모든 플랫폼에서 재생시간과 화질은 추출 엔진이 확인하는 즉시 표시하고, 썸네일은 별도로 불러옵니다. 조회 중에도 다른 링크를 붙여넣거나 대기열 추가·다운로드를 시작할 수 있습니다.
 
 최근 일반 영상 16개의 표시 정보를 2분간 메모리에 보관해 같은 링크를 다시 열 때 재사용합니다. 라이브와 방송 예정 영상은 다시 조회합니다. 미리보기에는 설치된 엔진을 바로 사용합니다. 첫 다운로드 때 자동 업데이트를 확인하고, 미리보기에서 오래된 추출기 오류가 발생하면 자동 업데이트가 활성화된 경우 새 엔진으로 다시 시도합니다.
+
+## 4.3.0 파일 형식 변환
+
+햄버거 메뉴 → **파일 형식 변환…**에서 로컬 파일을 여러 개 추가하고 각각 출력 형식을 선택합니다. 기본값은 원본 파일 옆에 저장입니다. 저장 폴더를 지정할 수 있으며, 같은 이름이 있으면 번호를 붙여 저장합니다.
+
+| 원본 | 주요 출력 형식 |
+| --- | --- |
+| 한글 HWP, HWPX | HWP와 HWPX 상호 변환, PDF, TXT, 페이지별 PNG·JPG |
+| PowerPoint PPT, PPTX, ODP, PPS, PPSX | PPT, PPTX, ODP, PDF, 슬라이드별 PNG·JPG |
+| Excel XLS, XLSX, ODS, CSV, TSV | XLS, XLSX, ODS, PDF, 시트별 CSV·TSV |
+| Word DOC, DOCX, ODT, RTF, TXT | DOC, DOCX, ODT, RTF, TXT, PDF, 페이지별 PNG·JPG |
+| PDF | 페이지별 PNG·JPG |
+| MP4, MKV, MOV, WebM, AVI, TS 등 | 영상 컨테이너 변환, 애니메이션 GIF, 음원 추출, 첫 프레임 PNG·JPG |
+| GIF | 움직임을 유지하는 MP4, MKV, MOV, WebM, AVI, 첫 프레임 이미지 |
+| PNG, JPG, WebP, BMP, TIFF | PNG, JPG, WebP, BMP, TIFF, GIF |
+| MP3, M4A, WAV, FLAC, OGG, Opus 등 | MP3, M4A, WAV, FLAC, OGG, Opus |
+
+변환은 PC에서 처리합니다. 필요한 경우 변환 창의 **도구 설치 후 변환**으로 무료 LibreOffice, rhwp 또는 FFmpeg를 설치할 수 있습니다. CSV·TSV는 시트마다 별도의 UTF-8 파일로 저장하며 셀에 표시된 값을 담습니다. 문서 서식은 대상 형식과 설치된 글꼴에 따라 달라질 수 있습니다. 영상 코덱이 대상 형식과 호환되면 원본 스트림을 복사하고, 필요한 경우 재인코딩합니다. 영상에서 GIF를 만들 때는 15fps로 한 변을 최대 720픽셀까지 사용합니다.

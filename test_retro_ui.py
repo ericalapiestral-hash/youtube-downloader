@@ -172,6 +172,50 @@ class RetroUITests(unittest.TestCase):
                 self.assertFalse(dialog.fast.isEnabled())
             finally:dialog.reject();self.dispose(dialog)
 
+    def test_file_conversion_opens_with_selected_download_and_submits_each_format(self):
+        from conversion_ui import ConversionDialog
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'settings.json'
+            config.write_text(json.dumps({'auto': False, 'folder': directory}))
+            source = root / '다운로드.mp4'
+            source.touch()
+            slides = root / '발표 자료.pptx'
+            slides.touch()
+            with patch.object(engine, 'CONFIG', config):
+                window = Window()
+            job = ('https://example.org/video.mp4', '1080p', 'MP4', directory, False)
+            window.jobs.append((job, '다운로드', '완료'))
+            window.completed_files[job] = str(source)
+            window.redraw()
+            window.table.selectRow(0)
+
+            def choose(dialog):
+                self.assertEqual(dialog.files.rowCount(), 1)
+                dialog.add_paths([source, slides])
+                self.assertEqual(dialog.files.rowCount(), 2)
+                for row, target in enumerate(('gif', 'pdf')):
+                    combo = dialog.files.cellWidget(row, 1)
+                    self.assertGreaterEqual(combo.findData(target), 0)
+                    combo.setCurrentIndex(combo.findData(target))
+                dialog.destination.setText(directory)
+                self.assertTrue(dialog.convert_button.isEnabled())
+                dialog.submit()
+                return dialog.result()
+
+            paths = {'media': 'ffmpeg', 'office': 'soffice', 'hangul': None}
+            try:
+                with patch('retro_ui.conversion_tools.tool_paths', return_value=paths), \
+                     patch.object(ConversionDialog, 'exec', new=choose), \
+                     patch.object(window, 'convert_files') as convert:
+                    window.convert_action.trigger()
+                convert.assert_called_once_with([(str(source.resolve()), 'gif'), (str(slides.resolve()), 'pdf')],
+                                                directory, [], paths)
+                self.assertFalse(window.editor_open)
+            finally:
+                window.poll_timer.stop();window.preview_timer.stop();self.dispose(window)
+
     def test_studio_workspace(self):
         from studio_ui import StudioDialog
         with tempfile.TemporaryDirectory() as d:
